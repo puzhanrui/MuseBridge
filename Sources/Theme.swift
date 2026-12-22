@@ -60,7 +60,8 @@ struct GlowBackground: View {
 // 这类胶囊）绝不能用 .continuous 圆角矩形——连续圆角的曲线会越过矩形边界，
 // 描边在左右两端外侧溢出成两条竖线（v1.0.3–v1.0.5 真机截图，钳制圆角到
 // 高度一半正好踩中溢出点，所以上一版没修掉）。胶囊形直接用 Capsule 画，
-// 路径不越界；普通卡片才用连续圆角矩形。
+// 路径不越界；普通卡片用普通圆角矩形（.circular），同样不越界，
+// 不再用 .continuous，免得接近胶囊的圆角在别处再溢出竖线。
 struct GlassShape: Shape {
     var cornerRadius: CGFloat
 
@@ -71,7 +72,7 @@ struct GlassShape: Shape {
         }
         return RoundedRectangle(
             cornerRadius: min(cornerRadius, halfShortSide),
-            style: .continuous)
+            style: .circular)
             .path(in: rect)
     }
 }
