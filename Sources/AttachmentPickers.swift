@@ -21,7 +21,7 @@ struct PhotoPickerView: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var configuration = PHPickerConfiguration()
-        configuration.filter = .images
+        configuration.filter = .any(of: [.images, .videos])
         configuration.selectionLimit = 1
         let picker = PHPickerViewController(configuration: configuration)
         picker.delegate = context.coordinator
@@ -46,7 +46,47 @@ struct PhotoPickerView: UIViewControllerRepresentable {
                 return
             }
 
-            // 挑一个图片类型标识（jpeg/png/heic 等），mime 与扩展名都从 UTType 推。
+            let onPick = parent.onPick
+            let onError = parent.onError
+
+            // 视频：走文件表示（loadDataRepresentation 对视频不可靠），
+            // 先看大小，超 20MB 不读进内存。
+            if let videoIdentifier = provider.registeredTypeIdentifiers.first(where: {
+                UTType($0)?.conforms(to: .movie) == true
+            }) {
+                let utType = UTType(videoIdentifier)
+                let mime = utType?.preferredMIMEType ?? "video/quicktime"
+                let ext = utType?.preferredFilenameExtension ?? "mov"
+                let filename = PhotoPickerView.filename(
+                    suggestedName: provider.suggestedName, extension: ext)
+                _ = provider.loadFileRepresentation(
+                    forTypeIdentifier: videoIdentifier) { url, _ in
+                    // 回调里的临时文件回调结束即失效，必须在这里同步读完。
+                    var data: Data?
+                    var tooLarge = false
+                    if let url = url {
+                        if let size = (try? FileManager.default
+                            .attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
+                           size.intValue > AppState.maxAttachmentBytes {
+                            tooLarge = true
+                        } else {
+                            data = try? Data(contentsOf: url)
+                        }
+                    }
+                    DispatchQueue.main.async {
+                        if tooLarge {
+                            onError("视频太大了，最大支持 20MB，换个短一点的再发。")
+                        } else if let data = data, !data.isEmpty {
+                            onPick(data, filename, mime)
+                        } else {
+                            onError("这个视频读不出来，请换一个再试。")
+                        }
+                    }
+                }
+                return
+            }
+
+            // 图片：挑一个图片类型标识（jpeg/png/heic 等），mime 与扩展名都从 UTType 推。
             let typeIdentifier = provider.registeredTypeIdentifiers.first { identifier in
                 UTType(identifier)?.conforms(to: .image) == true
             } ?? UTType.image.identifier
@@ -56,8 +96,6 @@ struct PhotoPickerView: UIViewControllerRepresentable {
             let filename = PhotoPickerView.filename(
                 suggestedName: provider.suggestedName, extension: ext)
 
-            let onPick = parent.onPick
-            let onError = parent.onError
             _ = provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
                 DispatchQueue.main.async {
                     if let data = data, !data.isEmpty {

@@ -244,10 +244,11 @@ final class AppState: ObservableObject {
 
     // MARK: - 发送附件（图片/文件）
 
-    /// 选完照片/文件立刻调用：先存 pending 目录、乐观上屏（图片可本地预览），
+    /// 点发送时调用（附件先在输入区预览、可带 caption 说明）：
+    /// 先存 pending 目录、乐观上屏（图片可本地预览），
     /// 后台上传 → 发消息 → 合并服务端版本。失败保留本地文件，点按重试复用。
     /// type 由调用方按 mime 判断传 "image" 或 "file"。
-    func sendAttachment(data: Data, filename: String, mime: String, type: String) {
+    func sendAttachment(data: Data, filename: String, mime: String, type: String, caption: String = "") {
         guard deviceToken != nil else { return }
         guard !data.isEmpty else {
             notice = "这个文件是空的，发不了。"
@@ -277,7 +278,8 @@ final class AppState: ObservableObject {
             mime: mime, size: data.count, sha256: nil)
         let temp = RelayMessage(
             id: nextTempId, clientId: clientId, role: "user", type: type,
-            text: "", status: "sending", inReplyTo: nil,
+            text: caption.trimmingCharacters(in: .whitespacesAndNewlines),
+            status: "sending", inReplyTo: nil,
             createdAt: now, updatedAt: now,
             attachments: [placeholder],
             localAttachmentPath: pendingURL.path)

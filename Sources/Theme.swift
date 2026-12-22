@@ -62,18 +62,29 @@ struct GlowBackground: View {
 // 高度一半正好踩中溢出点，所以上一版没修掉）。胶囊形直接用 Capsule 画，
 // 路径不越界；普通卡片用普通圆角矩形（.circular），同样不越界，
 // 不再用 .continuous，免得接近胶囊的圆角在别处再溢出竖线。
-struct GlassShape: Shape {
+struct GlassShape: InsettableShape {
     var cornerRadius: CGFloat
+    var insetAmount: CGFloat = 0
 
     func path(in rect: CGRect) -> Path {
-        let halfShortSide = min(rect.width, rect.height) / 2
+        // 描边必须用 strokeBorder 内缩画：普通 stroke 以路径为中心，
+        // 一半（0.5pt）落在形状外，胶囊两端最弯处会露出一点竖线残影
+        // （v1.0.7 真机仍能看到一点）。inset 后描边全在形状内。
+        let insetRect = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        let halfShortSide = min(insetRect.width, insetRect.height) / 2
         if cornerRadius >= halfShortSide - 1 {
-            return Capsule().path(in: rect)
+            return Capsule().path(in: insetRect)
         }
         return RoundedRectangle(
             cornerRadius: min(cornerRadius, halfShortSide),
             style: .circular)
-            .path(in: rect)
+            .path(in: insetRect)
+    }
+
+    func inset(by amount: CGFloat) -> GlassShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
     }
 }
 
@@ -83,7 +94,7 @@ struct GlassModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(GlassShape(cornerRadius: cornerRadius).fill(.ultraThinMaterial))
-            .overlay(GlassShape(cornerRadius: cornerRadius).stroke(Theme.glassStroke, lineWidth: 1))
+            .overlay(GlassShape(cornerRadius: cornerRadius).strokeBorder(Theme.glassStroke, lineWidth: 1))
     }
 }
 
@@ -93,7 +104,7 @@ struct GlassCircleModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(Circle().fill(.ultraThinMaterial))
-            .overlay(Circle().stroke(Theme.glassStroke, lineWidth: 1))
+            .overlay(Circle().strokeBorder(Theme.glassStroke, lineWidth: 1))
     }
 }
 

@@ -52,18 +52,22 @@ jobs:
           echo "BundleID:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
           echo "MinimumOSVersion:"; /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
           echo "Version:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          # IPA 文件名带版本号（MuseBridge-v1.0.8.ipa），下载下来不会同名分不清。
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+          test -n "$VERSION"
+          IPA="MuseBridge-v$VERSION.ipa"
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/
           cd build
-          zip -qry MuseBridge.ipa Payload
-          ls -lh MuseBridge.ipa
-          shasum -a 256 MuseBridge.ipa
+          zip -qry "$IPA" Payload
+          ls -lh "$IPA"
+          shasum -a 256 "$IPA"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: MuseBridge-TrollStore-IPA
-          path: build/MuseBridge.ipa
+          path: build/MuseBridge-v*.ipa
           if-no-files-found: error
           retention-days: 30
 
@@ -77,12 +81,12 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="TrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。支持文字、图片和文件双向收发（附件上限 20MB），点输入栏左侧 ＋ 选择照片或文件发送；收到的图片可点按全屏查看，文件可点按预览。安装：下载 MuseBridge.ipa，用巨魔打开安装即可，覆盖安装保留配对和数据。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。"
+          NOTES="TrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。支持文字、图片和文件双向收发（附件上限 20MB），点输入栏左侧 ＋ 选择照片或文件发送；收到的图片可点按全屏查看，文件可点按预览。安装：下载 MuseBridge-v$VERSION.ipa，用巨魔打开安装即可，覆盖安装保留配对和数据。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。"
           if gh release view "$TAG" >/dev/null 2>&1; then
             # 同版本重跑：替换附件，不重复建 Release。
-            gh release upload "$TAG" build/MuseBridge.ipa --clobber
+            gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber
           else
-            gh release create "$TAG" build/MuseBridge.ipa \
+            gh release create "$TAG" "build/MuseBridge-v$VERSION.ipa" \
               --title "MuseBridge $TAG" \
               --notes "$NOTES" \
               --latest

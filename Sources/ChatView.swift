@@ -5,6 +5,9 @@ struct ChatView: View {
     @EnvironmentObject private var state: AppState
 
     @State private var draft = ""
+    @State private var draftHeight: CGFloat = 36
+    /// 已选但还没发的附件：先放进输入区预览，可配文字说明再一起发。
+    @State private var pendingAttachment: PendingAttachment?
     @State private var showAttachMenu = false
     @State private var activeSheet: ActiveSheet?
     @FocusState private var inputFocused: Bool
@@ -29,7 +32,8 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        pendingAttachment != nil
+            || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -61,9 +65,10 @@ struct ChatView: View {
             PhotoPickerView(
                 onPick: { data, filename, mime in
                     activeSheet = nil
-                    state.sendAttachment(
-                        data: data, filename: filename, mime: mime,
-                        type: mime.lowercased().hasPrefix("image/") ? "image" : "file")
+                    // 不立刻发：先放进输入区，可写说明、可取消，点发送才发。
+                    pendingAttachment = PendingAttachment(
+                        data: data, filename: filename, mime: mime)
+                    inputFocused = true
                 },
                 onError: { message in
                     activeSheet = nil
@@ -74,9 +79,10 @@ struct ChatView: View {
             DocumentPickerView(
                 onPick: { data, filename, mime in
                     activeSheet = nil
-                    state.sendAttachment(
-                        data: data, filename: filename, mime: mime,
-                        type: mime.lowercased().hasPrefix("image/") ? "image" : "file")
+                    // 不立刻发：先放进输入区，可写说明、可取消，点发送才发。
+                    pendingAttachment = PendingAttachment(
+                        data: data, filename: filename, mime: mime)
+                    inputFocused = true
                 },
                 onError: { message in
                     activeSheet = nil
@@ -281,49 +287,62 @@ struct ChatView: View {
     // MARK: - 底部输入栏
 
     private var inputBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                inputFocused = false
-                showAttachMenu = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundColor(.white)
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.white.opacity(0.10)))
-                    .overlay(Circle().stroke(Theme.glassStroke, lineWidth: 1))
+        VStack(alignment: .leading, spacing: 8) {
+            if let pending = pendingAttachment {
+                pendingAttachmentPreview(pending)
             }
+            HStack(alignment: .bottom, spacing: 10) {
+                Button {
+                    inputFocused = false
+                    showAttachMenu = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(Color.white.opacity(0.10)))
+                        .overlay(Circle().strokeBorder(Theme.glassStroke, lineWidth: 1))
+                }
 
-            TextField("发消息给 Muse", text: $draft)
-                .font(.body)
-                .foregroundColor(.white)
-                .submitLabel(.send)
-                .focused($inputFocused)
-                .onSubmit { sendDraft() }
+                // 多行输入：到边自动换行、框随行数长高（上限约 5 行后框内滚动），
+                // 不再像单行 TextField 那样一直往右走不换行。
+                ZStack(alignment: .topLeading) {
+                    if draft.isEmpty {
+                        Text(pendingAttachment == nil ? "发消息给 Muse" : "给附件写说明（可不写）")
+                            .font(.body)
+                            .foregroundColor(.white.opacity(0.45))
+                            .padding(.top, 8)
+                            .padding(.leading, 5)
+                            .allowsHitTesting(false)
+                    }
+                    GrowingTextView(text: $draft, height: $draftHeight, isFocused: $inputFocused)
+                        .frame(height: draftHeight)
+                }
                 .frame(maxWidth: .infinity)
 
-            Button {
-                sendDraft()
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(Theme.brandGradient))
-                    .opacity(canSend ? 1.0 : 0.35)
+                Button {
+                    sendDraft()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Theme.brandGradient))
+                        .opacity(canSend ? 1.0 : 0.35)
+                }
+                .disabled(!canSend)
             }
-            .disabled(!canSend)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity)
-        .glass(cornerRadius: 32)
+        .glass(cornerRadius: 28)
         .padding(.horizontal, 14)
         .padding(.bottom, 10)
         .padding(.top, 6)
         // 附件菜单挂在输入栏上，与根容器的 sheet(item:) 分开，避免互相顶掉。
-        .confirmationDialog("发送附件", isPresented: $showAttachMenu, titleVisibility: .visible) {
-            Button("照片") {
+        .confirmationDialog("添加附件", isPresented: $showAttachMenu, titleVisibility: .visible) {
+            Button("照片或视频") {
                 presentPicker(.photoPicker)
             }
             Button("文件") {
@@ -331,6 +350,55 @@ struct ChatView: View {
             }
             Button("取消", role: .cancel) {}
         }
+    }
+
+    /// 待发附件预览（在输入框里）：图片显缩略图，视频/文件显图标+文件名+大小，
+    /// 右上角 × 取消。下方输入框写说明，点发送附件和说明一起发。
+    private func pendingAttachmentPreview(_ pending: PendingAttachment) -> some View {
+        HStack(spacing: 10) {
+            if pending.isImage, let image = UIImage(data: pending.data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 56, height: 56)
+                    .clipped()
+                    .cornerRadius(12)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .circular)
+                        .fill(Color.white.opacity(0.12))
+                    Image(systemName: pending.isVideo ? "play.rectangle.fill" : "doc.fill")
+                        .font(.system(size: 22))
+                        .foregroundColor(.white.opacity(0.85))
+                }
+                .frame(width: 56, height: 56)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pending.filename)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("\(pending.kindText) · \(RelayAttachment.formatBytes(pending.data.count))，写好说明点发送")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.65))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                pendingAttachment = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.white.opacity(0.8))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(Color.white.opacity(0.12)))
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .circular)
+                .fill(Color.white.opacity(0.08)))
     }
 
     /// 等 confirmationDialog 收起动画结束再弹 sheet，
@@ -343,8 +411,17 @@ struct ChatView: View {
 
     private func sendDraft() {
         guard canSend else { return }
-        state.send(text: draft)
+        if let pending = pendingAttachment {
+            state.sendAttachment(
+                data: pending.data, filename: pending.filename,
+                mime: pending.mime, type: pending.isImage ? "image" : "file",
+                caption: draft)
+            pendingAttachment = nil
+        } else {
+            state.send(text: draft)
+        }
         draft = ""
+        draftHeight = 36
         inputFocused = true
     }
 }
@@ -381,10 +458,9 @@ struct MessageRow: View {
                     .scaleEffect(0.7)
                     .frame(width: 18, height: 18)
             }
-            Text(message.text)
-                .font(.caption)
-                .foregroundColor(.white.opacity(progressFinished ? 0.55 : 0.75))
-                .fixedSize(horizontal: false, vertical: true)
+            SelectableLinkText(
+                text: message.text, isUser: false, font: .caption,
+                color: .white.opacity(progressFinished ? 0.55 : 0.75))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -451,10 +527,7 @@ struct MessageRow: View {
                 }
             }
             if let text = bubbleText {
-                Text(text)
-                    .font(.body)
-                    .foregroundColor(.white)
-                    .fixedSize(horizontal: false, vertical: true)
+                SelectableLinkText(text: text, isUser: isUser)
             }
         }
         .padding(.horizontal, 16)
@@ -467,7 +540,7 @@ struct MessageRow: View {
                         .fill(Theme.brandGradient))
                 .overlay(
                     GlassShape(cornerRadius: 20)
-                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
+                        .strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
                 .onTapGesture {
                     // 纯文字失败时点气泡重试；带附件时附件自己处理点按（预览/打开），
                     // 失败重试走下方状态行，避免点图片预览被重试抢走。
@@ -569,7 +642,7 @@ struct AttachmentImageView: View {
                     }
             } else {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: 14, style: .circular)
                         .fill(Color.white.opacity(0.10))
                     ProgressView()
                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
@@ -596,7 +669,7 @@ struct AttachmentImageView: View {
         }
         .frame(width: 200, height: 140)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .circular)
                 .fill(Color.white.opacity(0.10)))
     }
 
@@ -802,6 +875,144 @@ struct KeyboardDismissTapInstaller: UIViewRepresentable {
                 }
             }
             return nil
+        }
+    }
+}
+
+
+// MARK: - 待发附件（先放输入区，可配说明再发）
+
+struct PendingAttachment {
+    var data: Data
+    var filename: String
+    var mime: String
+
+    var isImage: Bool { mime.lowercased().hasPrefix("image/") }
+    var isVideo: Bool { mime.lowercased().hasPrefix("video/") }
+    var kindText: String {
+        if isImage { return "图片" }
+        if isVideo { return "视频" }
+        return "文件"
+    }
+}
+
+// MARK: - 可选择复制、链接可点的对话文字
+
+/// 长按可选择复制（全选或拖选一部分）；网址自动识别，
+/// 醒目颜色+下划线，点按直接打开。
+struct SelectableLinkText: View {
+    let text: String
+    var isUser: Bool = false
+    var font: Font = .body
+    var color: Color = .white
+
+    var body: some View {
+        Text(attributedText)
+            .font(font)
+            .foregroundColor(color)
+            .tint(isUser ? Color.yellow : Color.cyan)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var attributedText: AttributedString {
+        var result = AttributedString(text)
+        guard let detector = try? NSDataDetector(
+            types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return result
+        }
+        let nsText = text as NSString
+        let matches = detector.matches(
+            in: text, range: NSRange(location: 0, length: nsText.length))
+        for match in matches {
+            guard let url = match.url,
+                  let range = Range(match.range, in: result) else { continue }
+            result[range].link = url
+            result[range].foregroundColor = isUser ? Color.yellow : Color.cyan
+            result[range].underlineStyle = .single
+        }
+        return result
+    }
+}
+
+// MARK: - 多行自动换行输入框（UITextView 桥接，iOS 15）
+
+/// 单行 TextField 打长了只会往右滚、不换行；这里用 UITextView：
+/// 到边自动换行，高度随行数长（36–120pt，约 5 行），再多框内滚动。
+struct GrowingTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var height: CGFloat
+    @Binding var isFocused: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let textView = UITextView()
+        textView.delegate = context.coordinator
+        textView.font = UIFont.preferredFont(forTextStyle: .body)
+        textView.adjustsFontForContentSizeCategory = true
+        textView.textColor = .white
+        textView.tintColor = UIColor(Color.brandPink)
+        textView.backgroundColor = .clear
+        textView.isScrollEnabled = false
+        textView.textContainerInset = UIEdgeInsets(
+            top: 8, left: 0, bottom: 8, right: 0)
+        textView.textContainer.lineFragmentPadding = 5
+        textView.returnKeyType = .default
+        return textView
+    }
+
+    func updateUIView(_ textView: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if textView.text != text {
+            textView.text = text
+        }
+        if isFocused, !textView.isFirstResponder {
+            DispatchQueue.main.async { textView.becomeFirstResponder() }
+        } else if !isFocused, textView.isFirstResponder {
+            DispatchQueue.main.async { textView.resignFirstResponder() }
+        }
+        DispatchQueue.main.async {
+            context.coordinator.recalculateHeight(of: textView)
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: GrowingTextView
+
+        init(parent: GrowingTextView) {
+            self.parent = parent
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            parent.text = textView.text
+            recalculateHeight(of: textView)
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused {
+                DispatchQueue.main.async { self.parent.isFocused = true }
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused {
+                DispatchQueue.main.async { self.parent.isFocused = false }
+            }
+        }
+
+        func recalculateHeight(of textView: UITextView) {
+            let width = textView.bounds.width
+            guard width > 0 else { return }
+            let fitting = textView.sizeThatFits(
+                CGSize(width: width, height: .greatestFiniteMagnitude))
+            let clamped = min(max(fitting.height, 36), 120)
+            textView.isScrollEnabled = fitting.height > 120
+            if abs(parent.height - clamped) > 0.5 {
+                parent.height = clamped
+            }
         }
     }
 }
