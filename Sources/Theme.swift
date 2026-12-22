@@ -56,33 +56,33 @@ struct GlowBackground: View {
     }
 }
 
+// 毛玻璃外形：圆角接近短边一半时（顶部状态胶囊、底部输入栏、解除配对按钮
+// 这类胶囊）绝不能用 .continuous 圆角矩形——连续圆角的曲线会越过矩形边界，
+// 描边在左右两端外侧溢出成两条竖线（v1.0.3–v1.0.5 真机截图，钳制圆角到
+// 高度一半正好踩中溢出点，所以上一版没修掉）。胶囊形直接用 Capsule 画，
+// 路径不越界；普通卡片才用连续圆角矩形。
+struct GlassShape: Shape {
+    var cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let halfShortSide = min(rect.width, rect.height) / 2
+        if cornerRadius >= halfShortSide - 1 {
+            return Capsule().path(in: rect)
+        }
+        return RoundedRectangle(
+            cornerRadius: min(cornerRadius, halfShortSide),
+            style: .continuous)
+            .path(in: rect)
+    }
+}
+
 struct GlassModifier: ViewModifier {
     var cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
-        // 圆角绝不能超过宽/高的一半：输入栏（高 60、圆角 32）和顶部状态胶囊
-        // （高约 26、圆角 14）在 iOS 15 上描边会上下溢出成左右两条竖线
-        // （v1.0.3 真机截图）。用 GeometryReader 按实际尺寸钳制圆角，
-        // 这一类问题整类修掉，不靠逐处改数字。
         content
-            .background(
-                GeometryReader { geo in
-                    RoundedRectangle(
-                        cornerRadius: clampedRadius(for: geo.size),
-                        style: .continuous)
-                        .fill(.ultraThinMaterial)
-                })
-            .overlay(
-                GeometryReader { geo in
-                    RoundedRectangle(
-                        cornerRadius: clampedRadius(for: geo.size),
-                        style: .continuous)
-                        .stroke(Theme.glassStroke, lineWidth: 1)
-                })
-    }
-
-    private func clampedRadius(for size: CGSize) -> CGFloat {
-        min(cornerRadius, min(size.width, size.height) / 2)
+            .background(GlassShape(cornerRadius: cornerRadius).fill(.ultraThinMaterial))
+            .overlay(GlassShape(cornerRadius: cornerRadius).stroke(Theme.glassStroke, lineWidth: 1))
     }
 }
 
