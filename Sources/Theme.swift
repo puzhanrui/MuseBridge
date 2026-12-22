@@ -23,18 +23,23 @@ enum Theme {
 
 struct GlowBackground: View {
     var body: some View {
-        ZStack {
-            Color.pageBase
-            glow(color: Color.brandOrange, size: 420)
-                .offset(x: 170, y: -330)
-            glow(color: Color.brandPink, size: 380)
-                .offset(x: -150, y: 300)
-            glow(color: Color.glowViolet, size: 460)
-                .offset(x: -180, y: -120)
-            glow(color: Color.glowBlue, size: 420)
-                .offset(x: 150, y: 360)
-        }
-        .ignoresSafeArea()
+        // 光晕圆直径 380–460pt，比屏幕还宽。绝不能让它们参与布局：
+        // 放在普通 ZStack 里会把整个界面撑宽，左右内容被裁切（v1.0.1/v1.0.2 真机问题）。
+        // 用 overlay 挂在底色上，overlay 不影响底色的尺寸，底色只占满屏幕。
+        Color.pageBase
+            .overlay(
+                ZStack {
+                    glow(color: Color.brandOrange, size: 420)
+                        .offset(x: 170, y: -330)
+                    glow(color: Color.brandPink, size: 380)
+                        .offset(x: -150, y: 300)
+                    glow(color: Color.glowViolet, size: 460)
+                        .offset(x: -180, y: -120)
+                    glow(color: Color.glowBlue, size: 420)
+                        .offset(x: 150, y: 360)
+                })
+            .clipped()
+            .ignoresSafeArea()
     }
 
     private func glow(color: Color, size: CGFloat) -> some View {
