@@ -55,6 +55,7 @@ ATTACH_MAX_PER_MESSAGE = 4
 ORPHAN_TTL = 24 * 3600            # 未挂消息的附件超过 24 小时在上传时顺手清理
 PAIR_TTL = 600            # 配对码 10 分钟过期
 WAKE_WINDOW = 90          # heartbeat 后 90 秒内 wake=true
+PROCESSING_TTL = 15 * 60  # processing 超过 15 分钟且无 progress 心跳则回收为 delivered
 POLL_LIMIT_MAX = 30       # 长轮询上限秒
 GLOBAL_RATE = (120, 60)   # 单 IP 120/分钟
 PAIR_RATE = (10, 3600)    # /pair/start 单 IP 10/小时
@@ -184,6 +185,24 @@ class Store:
         with self.lock:
             self.version += 1
             self.cond.notify_all()
+
+    def reclaim_stale_processing(self, now=None):
+        """回收卡死的 processing 消息：认领后超过 PROCESSING_TTL 且期间
+        没有 progress 心跳（progress 会刷新原消息 updated_at），视为
+        worker 已死，退回 delivered 等重新认领。长任务只要每 15 分钟内
+        发一次 progress 就不会被误回收。返回回收条数。"""
+        now = time.time() if now is None else now
+        with self.lock:
+            cur = self.db.execute(
+                "UPDATE messages SET status='delivered', updated_at=? "
+                "WHERE role='user' AND status='processing' AND updated_at < ?",
+                (now, now - PROCESSING_TTL),
+            )
+            self.db.commit()
+            if cur.rowcount:
+                log(f"reclaimed {cur.rowcount} stale processing message(s)")
+                self.bump_version()
+            return cur.rowcount
 
 
 STORE = None  # main() 里初始化
@@ -967,6 +986,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 端点：管理 ----
     def h_admin_state(self):
         self.require_admin()
+        STORE.reclaim_stale_processing()
         now = time.time()
         with STORE.lock:
             pending = STORE.db.execute(
@@ -993,6 +1013,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {"ok": True})
 
     def _pending_messages(self):
+        STORE.reclaim_stale_processing()
         with STORE.lock:
             rows = STORE.db.execute(
                 "SELECT * FROM messages WHERE role='user' AND status='delivered' "
@@ -1078,6 +1099,14 @@ class Handler(BaseHTTPRequestHandler):
                     STORE.db.execute(
                         "UPDATE messages SET status='replied', updated_at=? "
                         "WHERE id=? AND role='user'",
+                        (now, in_reply_to),
+                    )
+                elif kind == "progress" and in_reply_to is not None:
+                    # progress 是 worker 还活着的心跳：刷新原消息 updated_at，
+                    # 避免长任务被 processing 超时回收误伤。
+                    STORE.db.execute(
+                        "UPDATE messages SET updated_at=? "
+                        "WHERE id=? AND role='user' AND status='processing'",
                         (now, in_reply_to),
                     )
                 STORE.db.commit()

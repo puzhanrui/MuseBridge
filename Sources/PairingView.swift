@@ -128,6 +128,12 @@ struct PairingView: View {
                 .padding(.horizontal, 22)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 点空白处/向下拖收回键盘（与聊天页同一桥接，按钮照常可点）。
+            .background(KeyboardDismissTapInstaller {
+                UIApplication.shared.sendAction(
+                    #selector(UIResponder.resignFirstResponder),
+                    to: nil, from: nil, for: nil)
+            })
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {

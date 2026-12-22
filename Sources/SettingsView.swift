@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var state: AppState
@@ -28,6 +29,12 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(18)
                 }
+                // 点空白处/向下拖收回键盘（与聊天页同一桥接，按钮照常可点）。
+                .background(KeyboardDismissTapInstaller {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil, from: nil, for: nil)
+                })
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
