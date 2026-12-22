@@ -134,6 +134,9 @@ struct ChatView: View {
         .padding(.horizontal, 18)
         .padding(.top, 10)
         .padding(.bottom, 12)
+        // 点顶部空白处收回键盘（设置按钮照常可点）。
+        .contentShape(Rectangle())
+        .onTapGesture { inputFocused = false }
     }
 
     private func noticeBanner(_ notice: String) -> some View {
@@ -199,6 +202,12 @@ struct ChatView: View {
                 .padding(.vertical, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 点消息区空白处收回键盘；向下拖动列表也可交互式收回。
+            // SwiftUI 的 scrollDismissesKeyboard 要 iOS 16，这里用 UIKit 桥接，
+            // 保证 iOS 15.3.1 上也能用（真机反馈：点空白处输入法不收回）。
+            .background(KeyboardDismissTapInstaller {
+                inputFocused = false
+            })
             .onAppear {
                 scrollToBottom(proxy, animated: false)
             }
@@ -689,6 +698,99 @@ struct AttachmentFileView: View {
                 isDownloading = false
                 downloadFailed = true
             }
+        }
+    }
+}
+
+// MARK: - 点空白处收键盘（iOS 15 桥接）
+
+/// 给聊天列表的 UIScrollView 装一个点按手势：点消息区任意空白处收回键盘，
+/// 同时把 keyboardDismissMode 设为 interactive，向下拖列表也能收。
+/// 手势 cancelsTouchesInView = false 且允许与其它手势同时识别，
+/// 所以点图片预览、文件、重试、滚动都不受影响，只是顺带收键盘。
+struct KeyboardDismissTapInstaller: UIViewRepresentable {
+    var onTap: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onTap: onTap)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onTap = onTap
+        // 等 SwiftUI 把 ScrollView 真正挂进层级后再找。
+        DispatchQueue.main.async {
+            context.coordinator.install(from: uiView)
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onTap: () -> Void
+        private weak var installedScrollView: UIScrollView?
+        private var tapRecognizer: UITapGestureRecognizer?
+
+        init(onTap: @escaping () -> Void) {
+            self.onTap = onTap
+        }
+
+        func install(from view: UIView) {
+            guard let scrollView = findScrollView(near: view) else { return }
+            scrollView.keyboardDismissMode = .interactive
+            if installedScrollView === scrollView, tapRecognizer != nil {
+                return
+            }
+            if let old = tapRecognizer {
+                installedScrollView?.removeGestureRecognizer(old)
+            }
+            let tap = UITapGestureRecognizer(
+                target: self, action: #selector(handleTap))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            scrollView.addGestureRecognizer(tap)
+            tapRecognizer = tap
+            installedScrollView = scrollView
+        }
+
+        @objc private func handleTap() {
+            onTap()
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        /// 从本视图逐级往上找祖先，在祖先的子树里找聊天列表的 UIScrollView。
+        /// 只搜祖先子树，不搜整个窗口，避免误装到 sheet 里的滚动视图上。
+        private func findScrollView(near view: UIView) -> UIScrollView? {
+            var ancestor = view.superview
+            while let current = ancestor {
+                if let found = firstScrollView(in: current) {
+                    return found
+                }
+                ancestor = current.superview
+            }
+            return nil
+        }
+
+        private func firstScrollView(in view: UIView) -> UIScrollView? {
+            if let scrollView = view as? UIScrollView {
+                return scrollView
+            }
+            for subview in view.subviews {
+                if let found = firstScrollView(in: subview) {
+                    return found
+                }
+            }
+            return nil
         }
     }
 }
