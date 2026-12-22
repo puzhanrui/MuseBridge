@@ -153,6 +153,14 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_attachments_message
                     ON attachments(message_id);
+                CREATE TABLE IF NOT EXISTS app_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id INTEGER REFERENCES devices(id),
+                    level TEXT NOT NULL DEFAULT 'info',
+                    event TEXT NOT NULL,
+                    message TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS meta (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -570,6 +578,8 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/messages"): lambda: self.h_get_messages(query),
             ("GET", "/poll"): lambda: self.h_poll(query),
             ("POST", "/heartbeat"): lambda: self.h_heartbeat(),
+            ("POST", "/logs"): lambda: self.h_post_log(),
+            ("GET", "/admin/logs"): lambda: self.h_admin_logs(query),
             ("GET", "/admin/state"): lambda: self.h_admin_state(),
             ("POST", "/admin/wake/ack"): lambda: self.h_admin_wake_ack(),
             ("GET", "/admin/pending"): lambda: self.h_admin_pending(query),
@@ -982,6 +992,48 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.meta_set("wake_pending", "1")
             STORE.meta_set("last_heartbeat_at", repr(now))
         self.send_json(200, {"ok": True, "ts": now})
+
+    def h_post_log(self):
+        device = self.require_device()
+        body = self.read_body()
+        level = body.get("level") or "info"
+        event = body.get("event") or ""
+        message = body.get("message") or ""
+        if level not in ("info", "warn", "error"):
+            raise bad("level 不合法")
+        if not isinstance(event, str) or not event or len(event) > 100:
+            raise bad("event 须为不超过 100 字符的字符串")
+        if not isinstance(message, str):
+            raise bad("message 须为字符串")
+        message = message[:2000]
+        now = time.time()
+        with STORE.lock:
+            STORE.db.execute(
+                "INSERT INTO app_logs(device_id,level,event,message,created_at)"
+                " VALUES(?,?,?,?,?)",
+                (device["id"], level, event, message, now))
+            STORE.db.execute(
+                "DELETE FROM app_logs WHERE created_at < ?", (now - 7 * 86400,))
+            STORE.db.execute(
+                "DELETE FROM app_logs WHERE id NOT IN"
+                " (SELECT id FROM app_logs ORDER BY id DESC LIMIT 5000)")
+            STORE.db.commit()
+        self.send_json(200, {"ok": True})
+
+    def h_admin_logs(self, query):
+        self.require_admin()
+        limit = parse_int(query.get("limit"), 100, "limit")
+        limit = max(1, min(500, limit))
+        with STORE.lock:
+            rows = STORE.db.execute(
+                "SELECT * FROM app_logs ORDER BY id DESC LIMIT ?",
+                (limit,)).fetchall()
+        logs = [{
+            "id": r["id"], "device_id": r["device_id"], "level": r["level"],
+            "event": r["event"], "message": r["message"],
+            "created_at": r["created_at"],
+        } for r in reversed(rows)]
+        self.send_json(200, {"logs": logs})
 
     # ---- 端点：管理 ----
     def h_admin_state(self):

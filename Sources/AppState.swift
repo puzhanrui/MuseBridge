@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 enum ConnectionState {
     case disconnected
@@ -55,12 +56,25 @@ final class AppState: ObservableObject {
 
     private var client: RelayClient { RelayClient(baseURLString: relayBaseURL) }
 
+    /// 远程日志（发到中继，Muse 可查）：只记事件和状态，不记消息正文/令牌。
+    /// 未配对或发送失败都静默，绝不影响聊天。
+    func log(_ event: String, _ message: String = "", level: String = "info") {
+        guard let token = deviceToken else { return }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        let detail = "v\(version)+\(build) iOS \(UIDevice.current.systemVersion) "
+            + "屏宽\(Int(UIScreen.main.bounds.width))pt \(message)"
+        Task { try? await client.sendLog(
+            token: token, level: level, event: event, message: detail) }
+    }
+
     // MARK: - 生命周期
 
     func bootstrap() async {
         guard !didBootstrap else { return }
         didBootstrap = true
         guard isPaired else { return }
+        log("app_launch")
         await startChatSession()
     }
 
@@ -232,11 +246,13 @@ final class AppState: ObservableObject {
         guard let token = deviceToken, let clientId = temp.clientId else { return }
         do {
             let saved = try await client.sendMessage(token: token, clientId: clientId, text: temp.text)
+            log("send_text_ok", "len=\(temp.text.count)")
             merge([saved])
             connectionState = .connected
         } catch let error as RelayError where error.isUnauthorized {
             handleUnauthorized()
         } catch {
+            log("send_text_fail", "\(error)", level: "error")
             markFailed(clientId: clientId)
             connectionState = .disconnected
         }

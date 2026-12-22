@@ -79,6 +79,14 @@ struct RelayClient {
             timeoutInterval: TimeInterval(timeout + 10))
     }
 
+    /// 远程日志：只发事件名和简短说明（不含消息正文/令牌），失败静默。
+    func sendLog(token: String, level: String, event: String, message: String) async throws {
+        let body: [String: Any] = ["level": level, "event": event, "message": message]
+        let _: HeartbeatResponse = try await request(
+            path: "/logs", method: "POST", token: token, jsonBody: body,
+            timeoutInterval: 10)
+    }
+
     func heartbeat(token: String) async throws {
         let _: HeartbeatResponse = try await request(
             path: "/heartbeat", method: "POST", token: token, jsonBody: [String: Any]())

@@ -318,6 +318,7 @@ struct ChatView: View {
                             .allowsHitTesting(false)
                     }
                     GrowingTextView(text: $draft, height: $draftHeight, isFocused: $inputFocused)
+                        .frame(maxWidth: .infinity)
                         .frame(height: draftHeight)
                 }
                 .frame(maxWidth: .infinity)
@@ -381,10 +382,12 @@ struct ChatView: View {
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .textSelection(.enabled)
                 Text("\(pending.kindText) · \(RelayAttachment.formatBytes(pending.data.count))，写好说明点发送")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.65))
                     .lineLimit(1)
+                    .textSelection(.enabled)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button {
@@ -477,10 +480,15 @@ struct MessageRow: View {
                 bubble(isUser: true)
             }
             .frame(maxWidth: .infinity)
-            if !message.statusText.isEmpty {
-                statusLine
-                    .padding(.trailing, 4)
+            HStack(spacing: 10) {
+                if let text = bubbleText, !text.isEmpty {
+                    copyButton(text: text)
+                }
+                if !message.statusText.isEmpty {
+                    statusLine
+                }
             }
+            .padding(.trailing, 4)
         }
         .frame(maxWidth: .infinity)
     }
@@ -495,11 +503,16 @@ struct MessageRow: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 bubble(isUser: false)
-                Text(timeText)
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.45))
-                    .lineLimit(1)
-                    .padding(.leading, 4)
+                HStack(spacing: 10) {
+                    Text(timeText)
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.45))
+                        .lineLimit(1)
+                    if let text = bubbleText, !text.isEmpty {
+                        copyButton(text: text)
+                    }
+                }
+                .padding(.leading, 4)
             }
 
             Spacer(minLength: 40)
@@ -534,7 +547,6 @@ struct MessageRow: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
-
         if isUser {
             content
                 .background(
@@ -574,6 +586,27 @@ struct MessageRow: View {
         default:
             return message.text.isEmpty ? "［暂不支持的消息类型：\(message.type)］" : message.text
         }
+    }
+
+    /// 显式复制按钮：长按选择复制在真机上没生效过，这里给一条确定能用的路，
+    /// 点一下复制全文并弹提示确认。
+    private func copyButton(text: String) -> some View {
+        Button {
+            UIPasteboard.general.string = text
+            state.log("copy_button", "len=\(text.count)")
+            state.notice = "已复制全文，去粘贴试试"
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 11))
+                Text("复制")
+                    .font(.caption2)
+            }
+            .foregroundColor(.white.opacity(0.55))
+            .frame(minHeight: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 
     private var statusLine: some View {
@@ -951,7 +984,7 @@ struct GrowingTextView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let textView = UITextView()
+        let textView = NoIntrinsicWidthTextView()
         textView.delegate = context.coordinator
         textView.font = UIFont.preferredFont(forTextStyle: .body)
         textView.adjustsFontForContentSizeCategory = true
@@ -963,6 +996,10 @@ struct GrowingTextView: UIViewRepresentable {
             top: 8, left: 0, bottom: 8, right: 0)
         textView.textContainer.lineFragmentPadding = 5
         textView.returnKeyType = .default
+        // 关键：不让 UITextView 按最长一行报固有宽度，否则长文字会把
+        // 输入栏（连带整页）撑出屏外、只剩单行横向溢出（v1.0.8 真机截图）。
+        textView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return textView
     }
 
@@ -1016,5 +1053,14 @@ struct GrowingTextView: UIViewRepresentable {
                 parent.height = clamped
             }
         }
+    }
+}
+
+
+/// 固有宽度报「无」：宽度完全由 SwiftUI 给的空间决定，文字到边自动换行；
+/// 高度仍由 GrowingTextView 的 sizeThatFits 计算后经 binding 给出。
+final class NoIntrinsicWidthTextView: UITextView {
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
     }
 }
