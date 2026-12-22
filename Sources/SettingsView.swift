@@ -67,6 +67,7 @@ struct SettingsView: View {
                 .disableAutocorrection(true)
                 .keyboardType(.URL)
                 .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .glass(cornerRadius: 14)
             Text("默认地址一般不用改。改完保存后会立刻用新地址重连；如果新地址是另一台中继，需要重新配对。")
                 .font(.caption)
@@ -85,8 +86,8 @@ struct SettingsView: View {
             .padding(.vertical, 11)
             .background(Capsule().fill(Theme.brandGradient))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .glass(cornerRadius: 22)
     }
 
@@ -112,8 +113,8 @@ struct SettingsView: View {
             .padding(.vertical, 11)
             .glass(cornerRadius: 22)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .glass(cornerRadius: 22)
     }
 
@@ -129,8 +130,8 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.55))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .glass(cornerRadius: 22)
     }
 

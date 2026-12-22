@@ -23,7 +23,7 @@ struct PairingView: View {
                         .font(.system(size: 44, weight: .light))
                         .foregroundColor(.brandPink)
                         .frame(width: 92, height: 92)
-                        .glass(cornerRadius: 46)
+                        .glassCircle()
 
                     VStack(spacing: 8) {
                         Text("Muse")
@@ -82,9 +82,9 @@ struct PairingView: View {
                             .background(Capsule().fill(Theme.brandGradient))
                         }
                     }
-                    .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
                     .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity)
                     .glass(cornerRadius: 26)
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -98,6 +98,7 @@ struct PairingView: View {
                             .disableAutocorrection(true)
                             .keyboardType(.URL)
                             .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .glass(cornerRadius: 14)
                         if let relayError = relayError {
                             Text(relayError)
@@ -111,6 +112,7 @@ struct PairingView: View {
                         .foregroundColor(.brandPink)
                     }
                     .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .glass(cornerRadius: 22)
 
                     Spacer(minLength: 32)
@@ -184,7 +186,7 @@ struct PairingView: View {
                         statusText = "已批准，但没拿到设备令牌，请重新获取配对码。"
                         isExpired = true
                         return
-                    case "expired":
+                    case "expired", "revoked":
                         isExpired = true
                         remainingText = ""
                         statusText = "配对码已过期，请重新获取。"
@@ -194,6 +196,18 @@ struct PairingView: View {
                     }
                 } catch is CancellationError {
                     return
+                } catch let error as RelayError {
+                    // 区分网络/HTTP/解码，不再笼统说连接失败（v1.0.1 掩盖了真因）
+                    switch error {
+                    case .network:
+                        statusText = "连不上中继，正在重试…（网络）"
+                    case .http(let status, _):
+                        statusText = "中继返回错误（\(status)），正在重试…"
+                    case .decode:
+                        statusText = "中继返回的数据看不懂，正在重试…（解码）"
+                    case .badBaseURL:
+                        statusText = "中继地址不正确，请检查下方地址。"
+                    }
                 } catch {
                     statusText = "连接中继失败，正在重试…"
                 }

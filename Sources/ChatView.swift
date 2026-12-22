@@ -63,7 +63,7 @@ struct ChatView: View {
                         .font(.system(size: 20))
                         .foregroundColor(.white)
                         .frame(width: 46, height: 46)
-                        .glass(cornerRadius: 23)
+                        .glassCircle()
                 }
             }
         }
@@ -120,9 +120,9 @@ struct ChatView: View {
                 .foregroundColor(.white.opacity(0.6))
                 .multilineTextAlignment(.center)
         }
-        .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
         .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
         .glass(cornerRadius: 24)
         .padding(.top, 24)
     }
@@ -283,7 +283,7 @@ struct MessageRow: View {
                 .font(.system(size: 16))
                 .foregroundColor(.brandPink)
                 .frame(width: 36, height: 36)
-                .glass(cornerRadius: 18)
+                .glassCircle()
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(displayText)

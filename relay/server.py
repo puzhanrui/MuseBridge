@@ -9,7 +9,9 @@ Python 标准库 only：http.server.ThreadingHTTPServer + sqlite3。
 
 安全约定：
 - device_token / claim_secret 只存 SHA256 哈希，比较用 hmac.compare_digest；
-  device_token 在配对批准后的首次 /pair/status 时才生成并发放，中继不落明文。
+  device_token 在配对批准后的 /pair/status 时生成并发放，中继不落明文；
+  设备从未成功鉴权前可重复领取（每次轮换新令牌，防客户端没存住就卡死），
+  首次成功鉴权后 status 不再发放。
 - 限流：单 IP 120 次/分钟；/pair/start 10 次/小时。经 Caddy 反代时
   以 X-Forwarded-For 最后一跳为真实 IP（仅当直连来源是回环时才信任该头，
   最后一跳是 Caddy 追加的真实客户端 IP，客户端伪造的前缀不生效）。
@@ -95,6 +97,7 @@ class Store:
                     token_hash TEXT,
                     created_at REAL NOT NULL,
                     last_seen_at REAL,
+                    first_auth_at REAL,
                     revoked INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS pairings (
@@ -128,6 +131,10 @@ class Store:
                 );
                 """
             )
+            # 旧库迁移：补 first_auth_at（区分「令牌已发放但客户端没存住」与已正常使用）
+            cols = [r[1] for r in self.db.execute("PRAGMA table_info(devices)")]
+            if "first_auth_at" not in cols:
+                self.db.execute("ALTER TABLE devices ADD COLUMN first_auth_at REAL")
             self.db.commit()
 
     # ---------- meta ----------
@@ -307,7 +314,10 @@ class Handler(BaseHTTPRequestHandler):
             if row["revoked"]:
                 raise ApiError(401, "unauthorized", "设备已被撤销")
             now = time.time()
-            STORE.db.execute("UPDATE devices SET last_seen_at=? WHERE id=?", (now, row["id"]))
+            STORE.db.execute(
+                "UPDATE devices SET last_seen_at=?, "
+                "first_auth_at=COALESCE(first_auth_at, ?) WHERE id=?",
+                (now, now, row["id"]))
             STORE.db.commit()
             return dict(row)
 
@@ -421,9 +431,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"status": "pending"})
                 return
             if status == "approved":
+                device = STORE.db.execute(
+                    "SELECT * FROM devices WHERE id=?", (row["device_id"],)
+                ).fetchone()
+                if device is None or device["revoked"]:
+                    self.send_json(200, {"status": "revoked"})
+                    return
                 resp = {"status": "approved", "device_id": row["device_id"]}
-                if not row["token_issued"]:
-                    # 首次领取才生成 device_token：中继从不落明文，只存哈希
+                if device["first_auth_at"] is None:
+                    # 设备从未成功鉴权：每次 status 都轮换并发放新令牌。
+                    # 客户端解码失败/没存住/崩溃后可重新领取，不会永久卡死；
+                    # 旧令牌随轮换立即失效。中继从不落明文，只存哈希。
                     device_token = secrets.token_urlsafe(32)
                     STORE.db.execute(
                         "UPDATE devices SET token_hash=? WHERE id=?",
@@ -434,6 +452,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     STORE.db.commit()
                     resp["device_token"] = device_token
+                # 已成功鉴权过的设备不再发放令牌（防 claim_secret 泄漏后劫持）
                 self.send_json(200, resp, note=f"device_id={row['device_id']}")
                 return
             self.send_json(200, {"status": "expired"})

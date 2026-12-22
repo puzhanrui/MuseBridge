@@ -60,7 +60,7 @@ struct PairStartResponse: Decodable {
 struct PairStatusResponse: Decodable {
     var status: String          // pending | approved | expired
     var deviceToken: String?
-    var deviceId: String?
+    var deviceId: Int?    // 中继返回整数 id（v1.0.1 误写 String 导致批准响应解码失败）
 
     enum CodingKeys: String, CodingKey {
         case status

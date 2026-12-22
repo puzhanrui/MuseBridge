@@ -63,8 +63,22 @@ struct GlassModifier: ViewModifier {
     }
 }
 
+// 圆形毛玻璃：直接用 Circle 填充+描边，避免大圆角 RoundedRectangle
+// 在正方形上出现与圆不贴合的直线段（真机截图问题）。
+struct GlassCircleModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(Circle().fill(.ultraThinMaterial))
+            .overlay(Circle().stroke(Theme.glassStroke, lineWidth: 1))
+    }
+}
+
 extension View {
     func glass(cornerRadius: CGFloat = 20) -> some View {
         modifier(GlassModifier(cornerRadius: cornerRadius))
+    }
+
+    func glassCircle() -> some View {
+        modifier(GlassCircleModifier())
     }
 }
