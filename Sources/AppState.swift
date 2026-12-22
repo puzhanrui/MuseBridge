@@ -167,6 +167,7 @@ final class AppState: ObservableObject {
         } catch is CancellationError {
             // 忽略
         } catch {
+            log("history_fail", "\(error)", level: "error")
             connectionState = .disconnected
         }
     }
@@ -329,6 +330,7 @@ final class AppState: ObservableObject {
         } catch let error as RelayError where error.isUnauthorized {
             handleUnauthorized()
         } catch {
+            log("send_attachment_fail", "\(error)", level: "error")
             // 保留 pending 文件，状态置失败，点按重试复用本地文件重新上传。
             markFailed(clientId: clientId)
             connectionState = .disconnected

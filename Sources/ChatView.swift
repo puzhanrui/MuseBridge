@@ -50,8 +50,10 @@ struct ChatView: View {
                 inputBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .sheet(item: $activeSheet) { sheet in
             sheetContent(sheet)
         }
@@ -466,6 +468,9 @@ struct MessageRow: View {
             SelectableLinkText(
                 text: message.text, isUser: false, font: .caption,
                 color: .white.opacity(progressFinished ? 0.55 : 0.75))
+            if !message.text.isEmpty {
+                copyButton(text: message.text)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -995,6 +1000,8 @@ struct GrowingTextView: UIViewRepresentable {
         textView.textContainerInset = UIEdgeInsets(
             top: 8, left: 0, bottom: 8, right: 0)
         textView.textContainer.lineFragmentPadding = 5
+        textView.textContainer.widthTracksTextView = true
+        textView.textContainer.lineBreakMode = .byWordWrapping
         textView.returnKeyType = .default
         // 关键：不让 UITextView 按最长一行报固有宽度，否则长文字会把
         // 输入栏（连带整页）撑出屏外、只剩单行横向溢出（v1.0.8 真机截图）。
