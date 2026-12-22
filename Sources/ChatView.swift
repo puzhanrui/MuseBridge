@@ -10,7 +10,9 @@ struct ChatView: View {
     @State private var pendingAttachment: PendingAttachment?
     @State private var showAttachMenu = false
     @State private var activeSheet: ActiveSheet?
-    @FocusState private var inputFocused: Bool
+    // 输入框是 UITextView 桥接，用普通 Bool 驱动 become/resignFirstResponder，
+    // 不能用 @FocusState：它的 Binding 类型与 GrowingTextView 的 Binding<Bool> 不兼容。
+    @State private var inputFocused = false
 
     /// 所有 sheet 走同一个枚举 item，避免多个 .sheet 互相顶掉（iOS 15 已知坑）。
     enum ActiveSheet: Identifiable {
