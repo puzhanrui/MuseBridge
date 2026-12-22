@@ -40,6 +40,8 @@ struct GlowBackground: View {
                 })
             .clipped()
             .ignoresSafeArea()
+            // 纯装饰背景不吃触摸，避免挡住上层滚动/点按。
+            .allowsHitTesting(false)
     }
 
     private func glow(color: Color, size: CGFloat) -> some View {

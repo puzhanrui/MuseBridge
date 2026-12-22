@@ -1,6 +1,6 @@
 import Foundation
 
-// 中继 HTTP 客户端。所有端点与参数严格按 API 契约 v1。
+// 中继 HTTP 客户端。所有端点与参数严格按 API 契约。
 struct RelayClient {
     let baseURLString: String
 
@@ -40,8 +40,21 @@ struct RelayClient {
 
     // MARK: - 设备端点（Bearer device_token）
 
-    func sendMessage(token: String, clientId: String, text: String) async throws -> RelayMessage {
-        let body: [String: Any] = ["client_id": clientId, "text": text, "type": "text"]
+    /// type: "text" | "image" | "file"；image/file 时 text 可为空字符串，
+    /// attachmentIds 至少带 1 个（先 uploadAttachment 拿到 id）。
+    func sendMessage(
+        token: String,
+        clientId: String,
+        text: String,
+        type: String = "text",
+        attachmentIds: [String] = []
+    ) async throws -> RelayMessage {
+        let body: [String: Any] = [
+            "client_id": clientId,
+            "text": text,
+            "type": type,
+            "attachment_ids": attachmentIds
+        ]
         let response: MessageResponse = try await request(
             path: "/messages", method: "POST", token: token, jsonBody: body)
         return response.message
@@ -71,6 +84,54 @@ struct RelayClient {
             path: "/heartbeat", method: "POST", token: token, jsonBody: [String: Any]())
     }
 
+    // MARK: - 附件（Bearer device_token，上限 20MB）
+
+    /// POST /attachments：raw body 是文件字节，X-Filename 为 percent-encoded UTF-8 文件名，
+    /// Content-Type 为 mime。返回 {attachment:{id,filename,mime,size,sha256}}。
+    func uploadAttachment(
+        token: String,
+        data: Data,
+        filename: String,
+        mime: String
+    ) async throws -> RelayAttachment {
+        var urlRequest = try makeRequest(
+            path: "/attachments", method: "POST", token: token, timeoutInterval: 120)
+        urlRequest.setValue(mime, forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue(
+            RelayClient.percentEncodedFilename(filename),
+            forHTTPHeaderField: "X-Filename")
+        urlRequest.httpBody = data
+
+        let responseData = try await perform(urlRequest)
+        do {
+            return try JSONDecoder().decode(AttachmentUploadResponse.self, from: responseData).attachment
+        } catch {
+            throw RelayError.decode(String(describing: error))
+        }
+    }
+
+    /// GET /attachments/{id}：返回文件字节。
+    func downloadAttachment(token: String, id: String) async throws -> Data {
+        // 附件 id 进 URL 路径前做百分号编码，防止 id 里出现特殊字符时拼错地址。
+        let encodedId = id.addingPercentEncoding(
+            withAllowedCharacters: RelayClient.pathSegmentAllowed) ?? id
+        let urlRequest = try makeRequest(
+            path: "/attachments/\(encodedId)", method: "GET", token: token,
+            timeoutInterval: 120)
+        return try await perform(urlRequest)
+    }
+
+    /// X-Filename 只允许 ASCII：除字母数字与 -._~ 外全部百分号编码（中文文件名也安全）。
+    static func percentEncodedFilename(_ filename: String) -> String {
+        filename.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? "file"
+    }
+
+    private static let pathSegmentAllowed: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "-._~")
+        return set
+    }()
+
     // MARK: - 基础请求
 
     private struct HeartbeatResponse: Decodable {
@@ -78,14 +139,13 @@ struct RelayClient {
         var ts: Double?
     }
 
-    private func request<T: Decodable>(
+    private func makeRequest(
         path: String,
         method: String,
         token: String?,
         query: [URLQueryItem] = [],
-        jsonBody: [String: Any]? = nil,
         timeoutInterval: TimeInterval = 20
-    ) async throws -> T {
+    ) throws -> URLRequest {
         let base = RelayClient.normalizedBaseURL(baseURLString)
         guard RelayClient.isValidBaseURL(base),
               var components = URLComponents(string: base + path) else {
@@ -105,11 +165,11 @@ struct RelayClient {
         if let token = token {
             urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        if let jsonBody = jsonBody {
-            urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            urlRequest.httpBody = try JSONSerialization.data(withJSONObject: jsonBody)
-        }
+        return urlRequest
+    }
 
+    /// 发请求并校验 HTTP 状态，返回响应体字节。非 2xx 抛 RelayError.http。
+    private func perform(_ urlRequest: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
@@ -127,6 +187,26 @@ struct RelayClient {
             let body = try? JSONDecoder().decode(RelayErrorBody.self, from: data)
             throw RelayError.http(status: http.statusCode, message: body?.message ?? "")
         }
+        return data
+    }
+
+    private func request<T: Decodable>(
+        path: String,
+        method: String,
+        token: String?,
+        query: [URLQueryItem] = [],
+        jsonBody: [String: Any]? = nil,
+        timeoutInterval: TimeInterval = 20
+    ) async throws -> T {
+        var urlRequest = try makeRequest(
+            path: path, method: method, token: token,
+            query: query, timeoutInterval: timeoutInterval)
+        if let jsonBody = jsonBody {
+            urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            urlRequest.httpBody = try JSONSerialization.data(withJSONObject: jsonBody)
+        }
+
+        let data = try await perform(urlRequest)
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {

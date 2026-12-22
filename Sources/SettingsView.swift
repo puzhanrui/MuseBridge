@@ -19,11 +19,13 @@ struct SettingsView: View {
             ZStack {
                 GlowBackground()
                 ScrollView {
+
                     VStack(spacing: 18) {
                         relayCard
                         pairingCard
                         aboutCard
                     }
+                    .frame(maxWidth: .infinity)
                     .padding(18)
                 }
             }
@@ -72,6 +74,7 @@ struct SettingsView: View {
             Text("默认地址一般不用改。改完保存后会立刻用新地址重连；如果新地址是另一台中继，需要重新配对。")
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
             if let relayMessage = relayMessage {
                 Text(relayMessage)
                     .font(.caption)
@@ -129,6 +132,7 @@ struct SettingsView: View {
             Text("经自建中继和 Muse 对话。没有真推送：打开 App 时拉取新消息，Muse 处理中会发进度条。确认卡等审批仍需回网页处理。")
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)

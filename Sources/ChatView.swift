@@ -1,12 +1,32 @@
 import SwiftUI
+import UIKit
 
 struct ChatView: View {
     @EnvironmentObject private var state: AppState
 
     @State private var draft = ""
-    @State private var showSettings = false
-    @State private var showPlusNotice = false
+    @State private var showAttachMenu = false
+    @State private var activeSheet: ActiveSheet?
     @FocusState private var inputFocused: Bool
+
+    /// 所有 sheet 走同一个枚举 item，避免多个 .sheet 互相顶掉（iOS 15 已知坑）。
+    enum ActiveSheet: Identifiable {
+        case settings
+        case photoPicker
+        case documentPicker
+        case imagePreview(image: UIImage, filename: String)
+        case quickLook(url: URL, filename: String)
+
+        var id: String {
+            switch self {
+            case .settings: return "settings"
+            case .photoPicker: return "photoPicker"
+            case .documentPicker: return "documentPicker"
+            case .imagePreview(_, let filename): return "imagePreview-\(filename)"
+            case .quickLook(let url, _): return "quickLook-\(url.path)"
+            }
+        }
+    }
 
     private var canSend: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -17,19 +37,60 @@ struct ChatView: View {
             GlowBackground()
             VStack(spacing: 0) {
                 header
+                if let notice = state.notice {
+                    noticeBanner(notice)
+                }
                 messageList
                 inputBar
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .sheet(isPresented: $showSettings) {
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(item: $activeSheet) { sheet in
+            sheetContent(sheet)
+        }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: ActiveSheet) -> some View {
+        switch sheet {
+        case .settings:
             SettingsView()
                 .environmentObject(state)
-        }
-        .alert(isPresented: $showPlusNotice) {
-            Alert(
-                title: Text("第二版支持"),
-                message: Text("图片、文件和语音将在第二版支持，这一版先发文字。"),
-                dismissButton: .default(Text("好")))
+        case .photoPicker:
+            PhotoPickerView(
+                onPick: { data, filename, mime in
+                    activeSheet = nil
+                    state.sendAttachment(
+                        data: data, filename: filename, mime: mime,
+                        type: mime.lowercased().hasPrefix("image/") ? "image" : "file")
+                },
+                onError: { message in
+                    activeSheet = nil
+                    state.notice = message
+                },
+                onCancel: { activeSheet = nil })
+        case .documentPicker:
+            DocumentPickerView(
+                onPick: { data, filename, mime in
+                    activeSheet = nil
+                    state.sendAttachment(
+                        data: data, filename: filename, mime: mime,
+                        type: mime.lowercased().hasPrefix("image/") ? "image" : "file")
+                },
+                onError: { message in
+                    activeSheet = nil
+                    state.notice = message
+                },
+                onCancel: { activeSheet = nil })
+        case .imagePreview(let image, let filename):
+            ImagePreviewView(image: image, filename: filename) {
+                activeSheet = nil
+            }
+        case .quickLook(let url, let filename):
+            QuickLookSheetView(url: url, filename: filename) {
+                activeSheet = nil
+            }
         }
     }
 
@@ -41,6 +102,7 @@ struct ChatView: View {
                 Text("Muse")
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundColor(.white)
+                    .lineLimit(1)
                 HStack(spacing: 6) {
                     Circle()
                         .fill(state.connectionState.dotColor)
@@ -48,6 +110,7 @@ struct ChatView: View {
                     Text(state.connectionState.label)
                         .font(.footnote)
                         .foregroundColor(.white.opacity(0.75))
+                        .lineLimit(1)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
@@ -57,7 +120,7 @@ struct ChatView: View {
             HStack {
                 Spacer()
                 Button {
-                    showSettings = true
+                    activeSheet = .settings
                 } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 20))
@@ -67,9 +130,36 @@ struct ChatView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 18)
         .padding(.top, 10)
         .padding(.bottom, 12)
+    }
+
+    private func noticeBanner(_ notice: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle")
+                .foregroundColor(.orange)
+            Text(notice)
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                state.notice = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.white.opacity(0.7))
+                    .frame(width: 28, height: 28)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .glass(cornerRadius: 16)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 
     // MARK: - 消息列表
@@ -86,18 +176,29 @@ struct ChatView: View {
                             Text(dateSeparatorText(for: message))
                                 .font(.caption)
                                 .foregroundColor(.white.opacity(0.5))
+                                .lineLimit(1)
                                 .padding(.top, 4)
                         }
-                        MessageRow(message: message)
+                        MessageRow(
+                            message: message,
+                            onPreviewImage: { image, filename in
+                                activeSheet = .imagePreview(image: image, filename: filename)
+                            },
+                            onOpenFile: { url, filename in
+                                activeSheet = .quickLook(url: url, filename: filename)
+                            })
                             .id(message.id)
+                            .frame(maxWidth: .infinity)
                     }
                     Color.clear
                         .frame(height: 1)
                         .id("bottom")
                 }
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear {
                 scrollToBottom(proxy, animated: false)
             }
@@ -115,10 +216,13 @@ struct ChatView: View {
             Text("发一条消息给 Muse 吧")
                 .font(.headline)
                 .foregroundColor(.white)
-            Text("回复会在这里出现；Muse 处理时也会把进度发过来。")
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("可以发文字、照片和文件；回复会在这里出现，Muse 处理时也会把进度发过来。")
                 .font(.footnote)
                 .foregroundColor(.white.opacity(0.6))
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 36)
         .padding(.horizontal, 20)
@@ -167,7 +271,8 @@ struct ChatView: View {
     private var inputBar: some View {
         HStack(spacing: 10) {
             Button {
-                showPlusNotice = true
+                inputFocused = false
+                showAttachMenu = true
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 18, weight: .medium))
@@ -183,6 +288,7 @@ struct ChatView: View {
                 .submitLabel(.send)
                 .focused($inputFocused)
                 .onSubmit { sendDraft() }
+                .frame(maxWidth: .infinity)
 
             Button {
                 sendDraft()
@@ -198,10 +304,29 @@ struct ChatView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
         .glass(cornerRadius: 32)
         .padding(.horizontal, 14)
         .padding(.bottom, 10)
         .padding(.top, 6)
+        // 附件菜单挂在输入栏上，与根容器的 sheet(item:) 分开，避免互相顶掉。
+        .confirmationDialog("发送附件", isPresented: $showAttachMenu, titleVisibility: .visible) {
+            Button("照片") {
+                presentPicker(.photoPicker)
+            }
+            Button("文件") {
+                presentPicker(.documentPicker)
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    /// 等 confirmationDialog 收起动画结束再弹 sheet，
+    /// 否则 iOS 15 上 sheet 可能被吞掉不出现。
+    private func presentPicker(_ sheet: ActiveSheet) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            activeSheet = sheet
+        }
     }
 
     private func sendDraft() {
@@ -217,6 +342,8 @@ struct ChatView: View {
 struct MessageRow: View {
     @EnvironmentObject private var state: AppState
     let message: RelayMessage
+    var onPreviewImage: (UIImage, String) -> Void
+    var onOpenFile: (URL, String) -> Void
 
     var body: some View {
         if message.isProgress {
@@ -233,9 +360,11 @@ struct MessageRow: View {
             ProgressView()
                 .progressViewStyle(CircularProgressViewStyle(tint: .white.opacity(0.8)))
                 .scaleEffect(0.7)
+                .frame(width: 18, height: 18)
             Text(message.text)
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -245,36 +374,17 @@ struct MessageRow: View {
 
     private var userRow: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            HStack {
+            HStack(alignment: .top) {
                 Spacer(minLength: 56)
-                Text(displayText)
-                    .font(.body)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(Theme.brandGradient))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(Color.white.opacity(0.35), lineWidth: 1))
-                    .onTapGesture {
-                        state.retry(message: message)
-                    }
+                bubble(isUser: true)
             }
+            .frame(maxWidth: .infinity)
             if !message.statusText.isEmpty {
-                HStack(spacing: 4) {
-                    if message.status == "replied" || message.status == "delivered" {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .bold))
-                    }
-                    Text(message.statusText)
-                        .font(.caption2)
-                }
-                .foregroundColor(message.status == "failed" ? .orange : .white.opacity(0.55))
-                .padding(.trailing, 4)
+                statusLine
+                    .padding(.trailing, 4)
             }
         }
+        .frame(maxWidth: .infinity)
     }
 
     private var assistantRow: some View {
@@ -286,40 +396,299 @@ struct MessageRow: View {
                 .glassCircle()
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(displayText)
-                    .font(.body)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .glass(cornerRadius: 22)
+                bubble(isUser: false)
                 Text(timeText)
                     .font(.caption2)
                     .foregroundColor(.white.opacity(0.45))
+                    .lineLimit(1)
                     .padding(.leading, 4)
             }
 
             Spacer(minLength: 40)
         }
+        .frame(maxWidth: .infinity)
     }
 
-    private var displayText: String {
+    /// 气泡内容：附件（图片预览/文件卡）在上，文字说明在下。
+    /// 最大宽由外层约束给出（414pt 屏宽）：列表左右各 16，用户侧 Spacer 至少 56
+    /// → 气泡至多 326；助手侧头像+间距 46、Spacer 至少 40 → 气泡至多 296。
+    /// 文字在提议宽度内换行（长 URL/长英文词自动断行），短消息气泡按内容收缩；
+    /// 图片预览至多 240、文件卡 250，加气泡内边距 32 都在上述上限内。
+    @ViewBuilder
+    private func bubble(isUser: Bool) -> some View {
+        let content = VStack(alignment: .leading, spacing: 8) {
+            ForEach(message.attachments) { attachment in
+                if attachment.isImage || message.type == "image" {
+                    AttachmentImageView(
+                        attachment: attachment,
+                        localPath: message.localAttachmentPath,
+                        onPreview: onPreviewImage)
+                } else {
+                    AttachmentFileView(
+                        attachment: attachment,
+                        localPath: message.localAttachmentPath,
+                        onOpen: onOpenFile)
+                }
+            }
+            if let text = bubbleText {
+                Text(text)
+                    .font(.body)
+                    .foregroundColor(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+
+        if isUser {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(Theme.brandGradient))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
+                .onTapGesture {
+                    // 纯文字失败时点气泡重试；带附件时附件自己处理点按（预览/打开），
+                    // 失败重试走下方状态行，避免点图片预览被重试抢走。
+                    if message.status == "failed" && !message.hasAttachments {
+                        state.retry(message: message)
+                    }
+                }
+        } else {
+            content
+                .glass(cornerRadius: 22)
+        }
+    }
+
+    /// 气泡里要显示的文字：有附件时只显示文字说明（可为空）；
+    /// 无附件时按 type 显示正文或未知类型占位，不崩溃。
+    private var bubbleText: String? {
+        if message.hasAttachments {
+            return message.text.isEmpty ? nil : message.text
+        }
         switch message.type {
         case "text", "progress":
             return message.text
         case "image":
-            return message.text.isEmpty ? "［图片，第二版支持查看］" : "［图片］\(message.text)"
+            return message.text.isEmpty ? "［图片］" : message.text
         case "file":
-            return message.text.isEmpty ? "［文件，第二版支持查看］" : "［文件］\(message.text)"
+            return message.text.isEmpty ? "［文件］" : message.text
         case "voice":
-            return message.text.isEmpty ? "［语音，第二版支持播放］" : "［语音］\(message.text)"
+            return message.text.isEmpty ? "［语音，暂不支持播放］" : "［语音］\(message.text)"
         default:
             return message.text.isEmpty ? "［暂不支持的消息类型：\(message.type)］" : message.text
         }
+    }
+
+    private var statusLine: some View {
+        Button {
+            if message.status == "failed" {
+                state.retry(message: message)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if message.status == "replied" || message.status == "delivered" {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                if message.status == "sending" {
+                    ProgressView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white.opacity(0.7)))
+                        .scaleEffect(0.55)
+                        .frame(width: 12, height: 12)
+                }
+                Text(message.statusText)
+                    .font(.caption2)
+                    .lineLimit(1)
+            }
+            .foregroundColor(message.status == "failed" ? .orange : .white.opacity(0.55))
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 
     private var timeText: String {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: message.createdDate)
+    }
+}
+
+// MARK: - 附件图片（预览图，最大宽 240pt）
+
+struct AttachmentImageView: View {
+    @EnvironmentObject private var state: AppState
+    let attachment: RelayAttachment
+    let localPath: String?
+    var onPreview: (UIImage, String) -> Void
+
+    @State private var uiImage: UIImage?
+    @State private var loadFailed = false
+    @State private var reloadToken = 0
+
+    var body: some View {
+        Group {
+            if let uiImage = uiImage {
+                let size = displaySize(for: uiImage)
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .cornerRadius(14)
+                    .onTapGesture {
+                        onPreview(uiImage, attachment.filename)
+                    }
+            } else if loadFailed {
+                placeholder(
+                    systemImage: "photo",
+                    text: "图片加载失败，点按重试")
+                    .onTapGesture {
+                        loadFailed = false
+                        reloadToken += 1
+                    }
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.white.opacity(0.10))
+                    ProgressView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                }
+                .frame(width: 200, height: 140)
+            }
+        }
+        .task(id: "\(attachment.id)-\(localPath ?? "")-\(reloadToken)") {
+            await load()
+        }
+    }
+
+    private func placeholder(systemImage: String, text: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.system(size: 28, weight: .light))
+                .foregroundColor(.white.opacity(0.7))
+            Text(text)
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.8))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 168)
+        }
+        .frame(width: 200, height: 140)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(0.10)))
+    }
+
+    /// 预览最大宽 240pt、最大高 320pt，保持宽高比，绝不撑破 414pt 屏宽。
+    private func displaySize(for image: UIImage) -> CGSize {
+        let natural = image.size
+        guard natural.width > 0, natural.height > 0 else {
+            return CGSize(width: 200, height: 140)
+        }
+        let aspect = natural.width / natural.height
+        let width = min(240, 320 * aspect)
+        return CGSize(width: width, height: width / aspect)
+    }
+
+    private func load() async {
+        if uiImage != nil { return }
+        // 本地乐观消息直接读 pending 文件预览，不等上传。
+        if let localPath = localPath,
+           let data = try? Data(contentsOf: URL(fileURLWithPath: localPath)),
+           let image = UIImage(data: data) {
+            uiImage = image
+            return
+        }
+        if attachment.isLocalPlaceholder {
+            // 还没上传完又读不到本地文件（例如文件被清），显示失败占位。
+            loadFailed = true
+            return
+        }
+        do {
+            let data = try await state.attachmentData(for: attachment)
+            if let image = UIImage(data: data) {
+                uiImage = image
+            } else {
+                loadFailed = true
+            }
+        } catch {
+            loadFailed = true
+        }
+    }
+}
+
+// MARK: - 附件文件（图标 + 文件名 + 大小，点按下载后 QuickLook 预览）
+
+struct AttachmentFileView: View {
+    @EnvironmentObject private var state: AppState
+    let attachment: RelayAttachment
+    let localPath: String?
+    var onOpen: (URL, String) -> Void
+
+    @State private var isDownloading = false
+    @State private var downloadFailed = false
+
+    var body: some View {
+        Button {
+            open()
+        } label: {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(width: 40, height: 40)
+                    if isDownloading {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            .scaleEffect(0.8)
+                    } else {
+                        Image(systemName: "doc.fill")
+                            .font(.system(size: 18))
+                            .foregroundColor(.white)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(attachment.filename)
+                        .font(.subheadline)
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 200, alignment: .leading)
+                    Text(downloadFailed ? "下载失败，点按重试" : attachment.sizeText)
+                        .font(.caption)
+                        .foregroundColor(downloadFailed ? .orange : .white.opacity(0.7))
+                        .lineLimit(1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .disabled(isDownloading)
+    }
+
+    private func open() {
+        // 自己刚发的乐观消息直接打开本地 pending 文件，不用等上传/下载。
+        if let localPath = localPath,
+           FileManager.default.fileExists(atPath: localPath) {
+            onOpen(URL(fileURLWithPath: localPath), attachment.filename)
+            return
+        }
+        if attachment.isLocalPlaceholder {
+            downloadFailed = true
+            return
+        }
+        isDownloading = true
+        downloadFailed = false
+        Task {
+            do {
+                let url = try await state.downloadAttachment(for: attachment)
+                isDownloading = false
+                onOpen(url, attachment.filename)
+            } catch {
+                isDownloading = false
+                downloadFailed = true
+            }
+        }
     }
 }

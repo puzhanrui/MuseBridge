@@ -11,7 +11,7 @@
 - 没有真推送：打开 App 时拉取新消息；Muse 的主动消息也要打开 App 才能看到。
 - 回复是整段到达，不是逐字流式；处理中会显示进度条。
 - 确认卡等审批仍需回网页处理。
-- 只支持文字；图片、文件、语音第二版再做（数据结构已预留）。
+- 支持文字、图片和文件双向收发（附件上限 20MB）：点输入栏左侧 ＋ 选择照片或文件发送，收到的图片点按全屏查看，文件点按预览。语音暂不支持。
 
 ## 架构
 
@@ -46,4 +46,4 @@ iPhone App（本仓库） ⇄ HTTPS ⇄ VPS 中继 ⇄ Muse 侧 worker 轮询
 
 ## 构建
 
-GitHub Actions 自动打包：push 到 `main` 后用 XcodeGen 生成工程、未签名 archive、打成 IPA 并发布 Release（`v1.0.<run_number>`）。App 图标以 base64 文本（`Resources/icon-1024.png.b64`）随仓库走，CI 里还原成 PNG。
+GitHub Actions 自动打包：push 到 `main` 后用 XcodeGen 生成工程、未签名 archive、打成 IPA 并发布 Release（TAG 为 `v<MARKETING_VERSION>`，从 `project.yml` 提取，如 `v1.0.3`）。App 图标以 base64 文本（`Resources/icon-1024.png.b64`）随仓库走，CI 里还原成 PNG。

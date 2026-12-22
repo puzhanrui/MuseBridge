@@ -33,6 +33,7 @@ struct PairingView: View {
                             .font(.subheadline)
                             .foregroundColor(.white.opacity(0.65))
                             .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     if let notice = state.notice {
@@ -40,8 +41,10 @@ struct PairingView: View {
                             .font(.footnote)
                             .foregroundColor(.orange)
                             .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity)
                             .glass(cornerRadius: 14)
                     }
 
@@ -54,6 +57,8 @@ struct PairingView: View {
                                 .font(.system(size: 52, weight: .bold, design: .rounded))
                                 .foregroundColor(.white)
                                 .tracking(8)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
                         } else {
                             ProgressView()
                                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
@@ -66,6 +71,7 @@ struct PairingView: View {
                             .font(.footnote)
                             .foregroundColor(.white.opacity(0.65))
                             .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                         if !remainingText.isEmpty {
                             Text(remainingText)
                                 .font(.caption)
@@ -104,6 +110,7 @@ struct PairingView: View {
                             Text(relayError)
                                 .font(.caption)
                                 .foregroundColor(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Button("保存地址并重新获取配对码") {
                             saveRelayAndRestart()
@@ -117,9 +124,12 @@ struct PairingView: View {
 
                     Spacer(minLength: 32)
                 }
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 22)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             if relayDraft.isEmpty {
                 relayDraft = state.relayBaseURL

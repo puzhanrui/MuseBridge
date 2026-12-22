@@ -1,18 +1,46 @@
 import Foundation
 
-// 与中继 API 契约 v1 对应（见仓库外 API-CONTRACT.md）。
-// type 预留 image/file/voice：未知 type 在界面上显示占位气泡，不崩溃。
+// 与中继 API 契约对应（见仓库外 API-CONTRACT.md）。
+// type: text / progress / image / file；未知 type 在界面上显示占位气泡，不崩溃。
+// 附件：POST /attachments 上传后拿到 RelayAttachment，
+// 发消息时带 attachment_ids，消息里带 attachments 数组。
+
+struct RelayAttachment: Codable, Identifiable, Equatable {
+    var id: String              // 服务端附件 id（字符串）；本地乐观附件用 "local-<clientId>"
+    var filename: String
+    var mime: String
+    var size: Int               // 字节
+    var sha256: String?         // 只有上传响应带，消息里的 attachments 没有这一项
+
+    var isImage: Bool { mime.lowercased().hasPrefix("image/") }
+    var isLocalPlaceholder: Bool { id.hasPrefix("local-") }
+    var sizeText: String { RelayAttachment.formatBytes(size) }
+
+    static func formatBytes(_ bytes: Int) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        let kb = Double(bytes) / 1024
+        if kb < 1024 { return String(format: "%.0f KB", kb) }
+        let mb = kb / 1024
+        if mb < 1024 { return String(format: "%.1f MB", mb) }
+        return String(format: "%.2f GB", mb / 1024)
+    }
+}
 
 struct RelayMessage: Codable, Identifiable, Equatable {
     var id: Int                 // 服务端 id；本地乐观消息用负数临时 id
     var clientId: String?
     var role: String            // "user" | "assistant"
-    var type: String            // "text" | "progress" | 预留 image/file/voice
+    var type: String            // "text" | "progress" | "image" | "file" | 未知类型占位
     var text: String
     var status: String          // delivered/processing/replied/sent；本地另有 sending/failed
     var inReplyTo: Int?
     var createdAt: Double       // Unix 秒
     var updatedAt: Double
+    var attachments: [RelayAttachment]
+
+    // 本地乐观附件消息的待发送文件路径（Documents/pending 下），重试时复用。
+    // 不进 CodingKeys：不参与编解码，服务端消息和旧缓存解码后为 nil。
+    var localAttachmentPath: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -24,11 +52,70 @@ struct RelayMessage: Codable, Identifiable, Equatable {
         case inReplyTo = "in_reply_to"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case attachments
+    }
+
+    init(
+        id: Int,
+        clientId: String?,
+        role: String,
+        type: String,
+        text: String,
+        status: String,
+        inReplyTo: Int?,
+        createdAt: Double,
+        updatedAt: Double,
+        attachments: [RelayAttachment] = [],
+        localAttachmentPath: String? = nil
+    ) {
+        self.id = id
+        self.clientId = clientId
+        self.role = role
+        self.type = type
+        self.text = text
+        self.status = status
+        self.inReplyTo = inReplyTo
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.attachments = attachments
+        self.localAttachmentPath = localAttachmentPath
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        clientId = try container.decodeIfPresent(String.self, forKey: .clientId)
+        role = try container.decode(String.self, forKey: .role)
+        type = try container.decode(String.self, forKey: .type)
+        text = try container.decode(String.self, forKey: .text)
+        status = try container.decode(String.self, forKey: .status)
+        inReplyTo = try container.decodeIfPresent(Int.self, forKey: .inReplyTo)
+        createdAt = try container.decode(Double.self, forKey: .createdAt)
+        updatedAt = try container.decode(Double.self, forKey: .updatedAt)
+        // 旧缓存（v1.0.2 及以前）没有 attachments 字段，必须兼容，不能解码失败丢历史。
+        attachments = try container.decodeIfPresent([RelayAttachment].self, forKey: .attachments) ?? []
+        localAttachmentPath = nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encodeIfPresent(clientId, forKey: .clientId)
+        try container.encode(role, forKey: .role)
+        try container.encode(type, forKey: .type)
+        try container.encode(text, forKey: .text)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(inReplyTo, forKey: .inReplyTo)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(attachments, forKey: .attachments)
+        // localAttachmentPath 是本地字段，不编码。
     }
 
     var isUser: Bool { role == "user" }
     var isProgress: Bool { type == "progress" }
     var isLocalOnly: Bool { id < 0 }
+    var hasAttachments: Bool { !attachments.isEmpty }
     var createdDate: Date { Date(timeIntervalSince1970: createdAt) }
 
     var statusText: String {
@@ -81,6 +168,10 @@ struct MessageListResponse: Decodable {
         case messages
         case latestId = "latest_id"
     }
+}
+
+struct AttachmentUploadResponse: Decodable {
+    var attachment: RelayAttachment
 }
 
 struct RelayErrorBody: Decodable {

@@ -37,9 +37,13 @@ final class AppState: ObservableObject {
     private var nextTempId = -1
     private var didBootstrap = false
 
+    /// 已下载图片的内存缓存（附件 id → 数据），避免气泡重建时反复读盘/下载。
+    private var imageDataCache: [String: Data] = [:]
+
     private static let relayURLKey = "relayBaseURL"
     private static let cacheKey = "cachedMessagesV1"
     private static let maxCachedMessages = 200
+    static let maxAttachmentBytes = 20 * 1024 * 1024   // 中继上限 20MB
 
     init() {
         let savedURL = UserDefaults.standard.string(forKey: AppState.relayURLKey)
@@ -101,6 +105,10 @@ final class AppState: ObservableObject {
         messages = []
         connectionState = .disconnected
         UserDefaults.standard.removeObject(forKey: AppState.cacheKey)
+        // 附件缓存和待发送文件一并清掉，不留上一配对的文件。
+        imageDataCache.removeAll()
+        try? FileManager.default.removeItem(at: AppState.attachmentsDirectory)
+        try? FileManager.default.removeItem(at: AppState.pendingDirectory)
     }
 
     private func handleUnauthorized() {
@@ -203,7 +211,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - 发送
+    // MARK: - 发送文字
 
     func send(text rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -220,14 +228,6 @@ final class AppState: ObservableObject {
         Task { await deliver(temp) }
     }
 
-    func retry(message: RelayMessage) {
-        guard message.isLocalOnly, message.status == "failed" else { return }
-        if let index = messages.firstIndex(where: { $0.id == message.id }) {
-            messages[index].status = "sending"
-        }
-        Task { await deliver(message) }
-    }
-
     private func deliver(_ temp: RelayMessage) async {
         guard let token = deviceToken, let clientId = temp.clientId else { return }
         do {
@@ -237,11 +237,188 @@ final class AppState: ObservableObject {
         } catch let error as RelayError where error.isUnauthorized {
             handleUnauthorized()
         } catch {
-            if let index = messages.firstIndex(where: { $0.clientId == clientId && $0.isLocalOnly }) {
-                messages[index].status = "failed"
-            }
+            markFailed(clientId: clientId)
             connectionState = .disconnected
         }
+    }
+
+    // MARK: - 发送附件（图片/文件）
+
+    /// 选完照片/文件立刻调用：先存 pending 目录、乐观上屏（图片可本地预览），
+    /// 后台上传 → 发消息 → 合并服务端版本。失败保留本地文件，点按重试复用。
+    /// type 由调用方按 mime 判断传 "image" 或 "file"。
+    func sendAttachment(data: Data, filename: String, mime: String, type: String) {
+        guard deviceToken != nil else { return }
+        guard !data.isEmpty else {
+            notice = "这个文件是空的，发不了。"
+            return
+        }
+        guard data.count <= AppState.maxAttachmentBytes else {
+            notice = "文件太大了（\(RelayAttachment.formatBytes(data.count))），最大支持 20MB，换个小一点的再发。"
+            return
+        }
+
+        let clientId = UUID().uuidString
+        let safeName = AppState.sanitizedFilename(filename)
+        let pendingURL = AppState.pendingDirectory
+            .appendingPathComponent("\(clientId)-\(safeName)")
+        do {
+            try FileManager.default.createDirectory(
+                at: AppState.pendingDirectory, withIntermediateDirectories: true)
+            try data.write(to: pendingURL, options: .atomic)
+        } catch {
+            notice = "文件保存失败，请再选一次。"
+            return
+        }
+
+        let now = Date().timeIntervalSince1970
+        let placeholder = RelayAttachment(
+            id: "local-\(clientId)", filename: filename,
+            mime: mime, size: data.count, sha256: nil)
+        let temp = RelayMessage(
+            id: nextTempId, clientId: clientId, role: "user", type: type,
+            text: "", status: "sending", inReplyTo: nil,
+            createdAt: now, updatedAt: now,
+            attachments: [placeholder],
+            localAttachmentPath: pendingURL.path)
+        nextTempId -= 1
+        messages.append(temp)
+        sortMessages()
+        Task { await deliverAttachment(temp) }
+    }
+
+    private func deliverAttachment(_ temp: RelayMessage) async {
+        guard let token = deviceToken, let clientId = temp.clientId else { return }
+        guard let localPath = temp.localAttachmentPath,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: localPath)),
+              let placeholder = temp.attachments.first else {
+            markFailed(clientId: clientId)
+            notice = "本地文件已不在了，请重新选择发送。"
+            return
+        }
+        do {
+            let uploaded = try await client.uploadAttachment(
+                token: token, data: data,
+                filename: placeholder.filename, mime: placeholder.mime)
+            let saved = try await client.sendMessage(
+                token: token, clientId: clientId, text: temp.text,
+                type: temp.type, attachmentIds: [uploaded.id])
+            // 把刚上传的文件直接放进附件缓存，服务端气泡不用再下载一遍自己的图。
+            cacheDownloaded(data: data, for: uploaded)
+            merge([saved])
+            connectionState = .connected
+            try? FileManager.default.removeItem(atPath: localPath)
+        } catch let error as RelayError where error.isUnauthorized {
+            handleUnauthorized()
+        } catch {
+            // 保留 pending 文件，状态置失败，点按重试复用本地文件重新上传。
+            markFailed(clientId: clientId)
+            connectionState = .disconnected
+        }
+    }
+
+    func retry(message: RelayMessage) {
+        // 以列表里的最新版本为准（带 localAttachmentPath），不用界面传来的旧拷贝。
+        guard let current = messages.first(where: { $0.id == message.id }),
+              current.isLocalOnly, current.status == "failed" else { return }
+        if let index = messages.firstIndex(where: { $0.id == current.id }) {
+            messages[index].status = "sending"
+        }
+        if current.localAttachmentPath != nil || current.type == "image" || current.type == "file" {
+            Task { await deliverAttachment(current) }
+        } else {
+            Task { await deliver(current) }
+        }
+    }
+
+    private func markFailed(clientId: String) {
+        if let index = messages.firstIndex(where: { $0.clientId == clientId && $0.isLocalOnly }) {
+            messages[index].status = "failed"
+        }
+    }
+
+    // MARK: - 附件下载与缓存
+
+    /// 把附件下载缓存到 Documents/attachments/<id>-<filename> 并返回本地 URL，
+    /// 已缓存直接返回。文件点按预览（QuickLook）用这个。
+    func downloadAttachment(for attachment: RelayAttachment) async throws -> URL {
+        let url = AppState.cachedAttachmentURL(for: attachment)
+        if FileManager.default.fileExists(atPath: url.path) {
+            return url
+        }
+        _ = try await attachmentData(for: attachment)
+        return url
+    }
+
+    /// 附件数据：内存缓存 → 磁盘缓存 → 下载（下载后写磁盘，图片再进内存缓存）。
+    /// 图片气泡预览用这个。
+    func attachmentData(for attachment: RelayAttachment) async throws -> Data {
+        if let cached = imageDataCache[attachment.id] {
+            return cached
+        }
+        let url = AppState.cachedAttachmentURL(for: attachment)
+        if let data = try? Data(contentsOf: url), !data.isEmpty {
+            rememberImageData(data, for: attachment)
+            return data
+        }
+        guard !attachment.isLocalPlaceholder else {
+            throw RelayError.network("本地附件尚未上传完成")
+        }
+        guard let token = deviceToken else {
+            throw RelayError.http(status: 401, message: "尚未配对")
+        }
+        let data = try await client.downloadAttachment(token: token, id: attachment.id)
+        cacheDownloaded(data: data, for: attachment)
+        return data
+    }
+
+    private func cacheDownloaded(data: Data, for attachment: RelayAttachment) {
+        let url = AppState.cachedAttachmentURL(for: attachment)
+        try? FileManager.default.createDirectory(
+            at: AppState.attachmentsDirectory, withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+        rememberImageData(data, for: attachment)
+    }
+
+    private func rememberImageData(_ data: Data, for attachment: RelayAttachment) {
+        guard attachment.isImage else { return }
+        if imageDataCache.count >= 20 {
+            imageDataCache.removeAll()
+        }
+        imageDataCache[attachment.id] = data
+    }
+
+    // MARK: - 附件目录
+
+    private static var documentsDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+    }
+
+    private static var pendingDirectory: URL {
+        documentsDirectory.appendingPathComponent("pending", isDirectory: true)
+    }
+
+    private static var attachmentsDirectory: URL {
+        documentsDirectory.appendingPathComponent("attachments", isDirectory: true)
+    }
+
+    private static func cachedAttachmentURL(for attachment: RelayAttachment) -> URL {
+        let name = "\(sanitizedFilename(attachment.id))-\(sanitizedFilename(attachment.filename))"
+        return attachmentsDirectory.appendingPathComponent(name)
+    }
+
+    /// 文件名进本地路径前去掉路径分隔符，防止 ../ 之类把文件写到目录外。
+    private static func sanitizedFilename(_ raw: String) -> String {
+        var name = raw
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || name == "." || name == ".." {
+            name = "file"
+        }
+        return name
     }
 
     // MARK: - 合并与缓存
