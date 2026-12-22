@@ -60,13 +60,29 @@ struct GlassModifier: ViewModifier {
     var cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
+        // 圆角绝不能超过宽/高的一半：输入栏（高 60、圆角 32）和顶部状态胶囊
+        // （高约 26、圆角 14）在 iOS 15 上描边会上下溢出成左右两条竖线
+        // （v1.0.3 真机截图）。用 GeometryReader 按实际尺寸钳制圆角，
+        // 这一类问题整类修掉，不靠逐处改数字。
         content
             .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(.ultraThinMaterial))
+                GeometryReader { geo in
+                    RoundedRectangle(
+                        cornerRadius: clampedRadius(for: geo.size),
+                        style: .continuous)
+                        .fill(.ultraThinMaterial)
+                })
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Theme.glassStroke, lineWidth: 1))
+                GeometryReader { geo in
+                    RoundedRectangle(
+                        cornerRadius: clampedRadius(for: geo.size),
+                        style: .continuous)
+                        .stroke(Theme.glassStroke, lineWidth: 1)
+                })
+    }
+
+    private func clampedRadius(for size: CGSize) -> CGFloat {
+        min(cornerRadius, min(size.width, size.height) / 2)
     }
 }
 

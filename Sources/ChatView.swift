@@ -443,10 +443,10 @@ struct MessageRow: View {
         if isUser {
             content
                 .background(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .fill(Theme.brandGradient))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .stroke(Color.white.opacity(0.35), lineWidth: 1))
                 .onTapGesture {
                     // 纯文字失败时点气泡重试；带附件时附件自己处理点按（预览/打开），
