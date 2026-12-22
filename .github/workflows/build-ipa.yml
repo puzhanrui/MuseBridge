@@ -1,0 +1,78 @@
+name: Build TrollStore IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore app icon
+        # Icon travels as base64 text so the whole tree stays UTF-8.
+        run: |
+          base64 -D -i Resources/icon-1024.png.b64 \
+            -o Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          ls -lh Resources/Assets.xcassets/AppIcon.appiconset/
+          sips -g pixelWidth -g pixelHeight \
+            Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Build unsigned archive
+        run: |
+          xcodebuild \
+            -project MuseBridge.xcodeproj \
+            -scheme MuseBridge \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/MuseBridge.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            ENTITLEMENTS_REQUIRED=NO \
+            clean archive
+
+      - name: Package IPA
+        run: |
+          APP="build/MuseBridge.xcarchive/Products/Applications/MuseBridge.app"
+          test -d "$APP"
+          echo "DisplayName:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist"
+          echo "BundleID:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          echo "MinimumOSVersion:"; /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
+          echo "Version:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build
+          zip -qry MuseBridge.ipa Payload
+          ls -lh MuseBridge.ipa
+          shasum -a 256 MuseBridge.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseBridge-TrollStore-IPA
+          path: build/MuseBridge.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" build/MuseBridge.ipa \
+            --title "MuseBridge $TAG" \
+            --notes "TrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。安装：下载 MuseBridge.ipa，用巨魔打开安装即可。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。" \
+            --latest

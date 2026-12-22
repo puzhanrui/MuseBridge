@@ -1,0 +1,70 @@
+import SwiftUI
+
+// B 风格：深色底 + 粉橙/蓝紫光晕 + 半透明毛玻璃细亮边。
+extension Color {
+    static let brandPink = Color(red: 1.00, green: 0.35, blue: 0.55)
+    static let brandOrange = Color(red: 1.00, green: 0.55, blue: 0.30)
+    static let glowViolet = Color(red: 0.45, green: 0.30, blue: 1.00)
+    static let glowBlue = Color(red: 0.25, green: 0.40, blue: 1.00)
+    static let pageBase = Color(red: 0.03, green: 0.03, blue: 0.08)
+}
+
+enum Theme {
+    static let brandGradient = LinearGradient(
+        gradient: Gradient(colors: [Color.brandPink, Color.brandOrange]),
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing)
+
+    static let glassStroke = LinearGradient(
+        gradient: Gradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.10)]),
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing)
+}
+
+struct GlowBackground: View {
+    var body: some View {
+        ZStack {
+            Color.pageBase
+            glow(color: Color.brandOrange, size: 420)
+                .offset(x: 170, y: -330)
+            glow(color: Color.brandPink, size: 380)
+                .offset(x: -150, y: 300)
+            glow(color: Color.glowViolet, size: 460)
+                .offset(x: -180, y: -120)
+            glow(color: Color.glowBlue, size: 420)
+                .offset(x: 150, y: 360)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func glow(color: Color, size: CGFloat) -> some View {
+        Circle()
+            .fill(RadialGradient(
+                gradient: Gradient(colors: [color.opacity(0.50), color.opacity(0.0)]),
+                center: .center,
+                startRadius: 0,
+                endRadius: size / 2))
+            .frame(width: size, height: size)
+            .blur(radius: 40)
+    }
+}
+
+struct GlassModifier: ViewModifier {
+    var cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(.ultraThinMaterial))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Theme.glassStroke, lineWidth: 1))
+    }
+}
+
+extension View {
+    func glass(cornerRadius: CGFloat = 20) -> some View {
+        modifier(GlassModifier(cornerRadius: cornerRadius))
+    }
+}

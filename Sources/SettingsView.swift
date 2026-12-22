@@ -1,0 +1,146 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject private var state: AppState
+    @Environment(\.presentationMode) private var presentationMode
+
+    @State private var relayDraft = ""
+    @State private var relayMessage: String?
+    @State private var showUnbindConfirm = false
+
+    private var versionText: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+        return "\(version) (\(build))"
+    }
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                GlowBackground()
+                ScrollView {
+                    VStack(spacing: 18) {
+                        relayCard
+                        pairingCard
+                        aboutCard
+                    }
+                    .padding(18)
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") {
+                        presentationMode.wrappedValue.dismiss()
+                    }
+                    .foregroundColor(.brandPink)
+                }
+            }
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+        .preferredColorScheme(.dark)
+        .onAppear {
+            relayDraft = state.relayBaseURL
+        }
+        .alert(isPresented: $showUnbindConfirm) {
+            Alert(
+                title: Text("解除配对？"),
+                message: Text("会清掉这台手机的设备令牌和本地消息缓存，回到配对页。重新配对需要 Muse 再次批准。"),
+                primaryButton: .destructive(Text("解绑")) {
+                    state.unbind()
+                    presentationMode.wrappedValue.dismiss()
+                },
+                secondaryButton: .cancel(Text("取消")))
+        }
+    }
+
+    private var relayCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("中继地址")
+                .font(.headline)
+                .foregroundColor(.white)
+            TextField(RelayClient.defaultBaseURL, text: $relayDraft)
+                .font(.footnote)
+                .foregroundColor(.white)
+                .textInputAutocapitalization(.never)
+                .disableAutocorrection(true)
+                .keyboardType(.URL)
+                .padding(12)
+                .glass(cornerRadius: 14)
+            Text("默认地址一般不用改。改完保存后会立刻用新地址重连；如果新地址是另一台中继，需要重新配对。")
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.55))
+            if let relayMessage = relayMessage {
+                Text(relayMessage)
+                    .font(.caption)
+                    .foregroundColor(.orange)
+            }
+            Button("保存中继地址") {
+                saveRelay()
+            }
+            .font(.headline)
+            .foregroundColor(.white)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 11)
+            .background(Capsule().fill(Theme.brandGradient))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .glass(cornerRadius: 22)
+    }
+
+    private var pairingCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("配对")
+                .font(.headline)
+                .foregroundColor(.white)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(state.isPaired ? Color.green : Color.gray)
+                    .frame(width: 8, height: 8)
+                Text(state.isPaired ? "已配对，设备令牌保存在钥匙串" : "未配对")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.8))
+            }
+            Button("解除配对") {
+                showUnbindConfirm = true
+            }
+            .font(.headline)
+            .foregroundColor(.red)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 11)
+            .glass(cornerRadius: 22)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .glass(cornerRadius: 22)
+    }
+
+    private var aboutCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("关于")
+                .font(.headline)
+                .foregroundColor(.white)
+            Text("Muse（MuseBridge）版本 \(versionText)")
+                .font(.subheadline)
+                .foregroundColor(.white.opacity(0.8))
+            Text("经自建中继和 Muse 对话。没有真推送：打开 App 时拉取新消息，Muse 处理中会发进度条。确认卡等审批仍需回网页处理。")
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.55))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .glass(cornerRadius: 22)
+    }
+
+    private func saveRelay() {
+        let draft = RelayClient.normalizedBaseURL(relayDraft)
+        guard RelayClient.isValidBaseURL(draft) else {
+            relayMessage = "地址要以 https:// 或 http:// 开头。"
+            return
+        }
+        relayMessage = "已保存，正在用新地址重连。"
+        state.updateRelayBaseURL(draft)
+    }
+}
