@@ -184,6 +184,9 @@ struct ChatView: View {
                         }
                         MessageRow(
                             message: message,
+                            // 进度气泡后面已有任何新消息（正式回复或新一轮），
+                            // 说明这段处理已结束，不再转圈。
+                            progressFinished: index < state.messages.count - 1,
                             onPreviewImage: { image, filename in
                                 activeSheet = .imagePreview(image: image, filename: filename)
                             },
@@ -351,6 +354,7 @@ struct ChatView: View {
 struct MessageRow: View {
     @EnvironmentObject private var state: AppState
     let message: RelayMessage
+    var progressFinished: Bool = false
     var onPreviewImage: (UIImage, String) -> Void
     var onOpenFile: (URL, String) -> Void
 
@@ -366,13 +370,20 @@ struct MessageRow: View {
 
     private var progressRow: some View {
         HStack(spacing: 8) {
-            ProgressView()
-                .progressViewStyle(CircularProgressViewStyle(tint: .white.opacity(0.8)))
-                .scaleEffect(0.7)
-                .frame(width: 18, height: 18)
+            if progressFinished {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white.opacity(0.55))
+                    .frame(width: 18, height: 18)
+            } else {
+                ProgressView()
+                    .progressViewStyle(CircularProgressViewStyle(tint: .white.opacity(0.8)))
+                    .scaleEffect(0.7)
+                    .frame(width: 18, height: 18)
+            }
             Text(message.text)
                 .font(.caption)
-                .foregroundColor(.white.opacity(0.75))
+                .foregroundColor(.white.opacity(progressFinished ? 0.55 : 0.75))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14)
