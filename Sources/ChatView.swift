@@ -430,14 +430,15 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.leading, 16)
                 // 右侧留出圆点轨的位置，气泡文字不被圆点压住。
-                .padding(.trailing, myQuestions.count >= 2 ? 34 : 16)
+                .padding(.trailing, 34)
                 .padding(.vertical, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // A 右边缘圆点轨 + 滑动预览卡（提问少于 2 个时不显示，不占地方）。
+            // A 右边缘圆点轨 + 滑动预览卡：每个话题都常在（0/1 个提问也有入口，
+            // 空话题点开抽屉显示空状态），不再只在提问多的主对话出现。
             .overlay(
                 Group {
-                    if myQuestions.count >= 2 {
+                    if true {
                         HStack(spacing: 6) {
                             if let scrubbingId = scrubbingQuestionId,
                                let index = myQuestions.firstIndex(where: { $0.id == scrubbingId }) {
@@ -454,7 +455,7 @@ struct ChatView: View {
                                     locateQuestion(question, source: "rail")
                                 },
                                 onOpenDrawer: {
-                                    state.log("question_drawer_open")
+                                    state.log("question_drawer_open", "topic=\(state.currentTopicId) count=\(myQuestions.count)")
                                     inputFocused = false
                                     withAnimation(.easeOut(duration: 0.22)) {
                                         showQuestionDrawer = true
