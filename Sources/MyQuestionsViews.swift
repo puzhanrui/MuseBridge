@@ -70,7 +70,7 @@ struct QuestionRailView: View {
                         let isScrubbing = question.id == scrubbingId
                         Circle()
                             .fill(isScrubbing || isCurrent
-                                  ? AnyShapeStyle(Color.brandGradient)
+                                  ? AnyShapeStyle(Theme.brandGradient)
                                   : AnyShapeStyle(Color.white.opacity(0.35)))
                             .frame(width: isScrubbing ? 11 : (isCurrent ? 9 : 5),
                                    height: isScrubbing ? 11 : (isCurrent ? 9 : 5))
@@ -311,7 +311,7 @@ struct MyQuestionsDrawer: View {
             HStack(alignment: .top, spacing: 10) {
                 Circle()
                     .fill(isCurrent
-                          ? AnyShapeStyle(Color.brandGradient)
+                          ? AnyShapeStyle(Theme.brandGradient)
                           : AnyShapeStyle(Color.white.opacity(0.35)))
                     .frame(width: isCurrent ? 9 : 6, height: isCurrent ? 9 : 6)
                     .padding(.top, 6)
