@@ -31,8 +31,8 @@ targets:
         CFBundleLocalizations:
           - zh-Hans
           - en
-        CFBundleShortVersionString: "1.0.16"
-        CFBundleVersion: "16"
+        CFBundleShortVersionString: "1.0.17"
+        CFBundleVersion: "17"
         # 分享扩展打开主 App 导入内容（musebridge://share）。
         CFBundleURLTypes:
           - CFBundleURLName: com.dong.musebridge
@@ -82,8 +82,8 @@ targets:
       properties:
         CFBundleDisplayName: Muse
         CFBundleDevelopmentRegion: zh-Hans
-        CFBundleShortVersionString: "1.0.16"
-        CFBundleVersion: "16"
+        CFBundleShortVersionString: "1.0.17"
+        CFBundleVersion: "17"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
