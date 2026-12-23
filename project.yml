@@ -13,6 +13,16 @@ targets:
     sources:
       - Sources
       - Resources
+    dependencies:
+      # 分享扩展嵌入 App 的 PlugIns/（未签名 archive 靠拷贝阶段嵌入，
+      # workflow 里会校验 appex 真的在包里，缺了 CI 直接失败）。
+      - target: MuseBridgeShare
+        embed: true
+    entitlements:
+      path: Sources/MuseBridge.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.dong.musebridge
     info:
       path: Sources/Info.plist
       properties:
@@ -21,8 +31,13 @@ targets:
         CFBundleLocalizations:
           - zh-Hans
           - en
-        CFBundleShortVersionString: "1.0.13"
-        CFBundleVersion: "13"
+        CFBundleShortVersionString: "1.0.14"
+        CFBundleVersion: "14"
+        # 分享扩展打开主 App 导入内容（musebridge://share）。
+        CFBundleURLTypes:
+          - CFBundleURLName: com.dong.musebridge
+            CFBundleURLSchemes:
+              - musebridge
         UILaunchStoryboardName: LaunchScreen
         UIRequiresFullScreen: true
         UIBackgroundModes:
@@ -41,11 +56,50 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dong.musebridge
-        MARKETING_VERSION: "1.0.13"
-        CURRENT_PROJECT_VERSION: "13"
+        MARKETING_VERSION: "1.0.14"
+        CURRENT_PROJECT_VERSION: "14"
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+  MuseBridgeShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - ShareExtension
+      # 与主 App 共用的收件箱读写（同一文件编进两个 target）。
+      - Sources/ShareInboxShared.swift
+    entitlements:
+      path: ShareExtension/ShareExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.dong.musebridge
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Muse
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleShortVersionString: "1.0.14"
+        CFBundleVersion: "14"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 4
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dong.musebridge.share
+        MARKETING_VERSION: "1.0.14"
+        CURRENT_PROJECT_VERSION: "14"
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        SWIFT_VERSION: "5.0"
+        SKIP_INSTALL: "YES"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO

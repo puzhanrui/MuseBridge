@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var relayDraft = ""
     @State private var relayMessage: String?
     @State private var showUnbindConfirm = false
+    @State private var showStatus = false
 
     private var versionText: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
@@ -22,6 +23,7 @@ struct SettingsView: View {
                 ScrollView {
 
                     VStack(spacing: 18) {
+                        statusCard
                         reminderCard
                         relayCard
                         pairingCard
@@ -51,6 +53,10 @@ struct SettingsView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showStatus) {
+            StatusView()
+                .environmentObject(state)
+        }
         .onAppear {
             relayDraft = state.relayBaseURL
         }
@@ -64,6 +70,38 @@ struct SettingsView: View {
                 },
                 secondaryButton: .cancel(Text("取消")))
         }
+    }
+
+    private var statusCard: some View {
+        Button {
+            showStatus = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 18))
+                    .foregroundColor(.brandPink)
+                    .frame(width: 38, height: 38)
+                    .glassCircle()
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("状态")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                    Text("中继连接、附件占用、日志与 Agent2API 域名可达")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.55))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.5))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glass(cornerRadius: 22)
     }
 
     private var reminderCard: some View {

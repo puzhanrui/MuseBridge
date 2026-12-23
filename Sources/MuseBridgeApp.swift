@@ -10,6 +10,10 @@ struct MuseBridgeApp: App {
             ContentView()
                 .environmentObject(state)
                 .preferredColorScheme(.dark)
+                // 分享扩展打开 musebridge://share 时导入分享内容。
+                .onOpenURL { url in
+                    state.handleShareURL(url)
+                }
                 .task {
                     await state.bootstrap()
                 }

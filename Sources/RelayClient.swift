@@ -47,29 +47,37 @@ struct RelayClient {
         clientId: String,
         text: String,
         type: String = "text",
-        attachmentIds: [String] = []
+        attachmentIds: [String] = [],
+        topicId: Int = 1
     ) async throws -> RelayMessage {
         let body: [String: Any] = [
             "client_id": clientId,
             "text": text,
             "type": type,
-            "attachment_ids": attachmentIds
+            "attachment_ids": attachmentIds,
+            "topic_id": topicId
         ]
         let response: MessageResponse = try await request(
             path: "/messages", method: "POST", token: token, jsonBody: body)
         return response.message
     }
 
-    func fetchMessages(token: String, afterId: Int, limit: Int = 200) async throws -> MessageListResponse {
+    func fetchMessages(
+        token: String, topicId: Int = 1, afterId: Int, limit: Int = 200
+    ) async throws -> MessageListResponse {
         let query = [
+            URLQueryItem(name: "topic_id", value: String(topicId)),
             URLQueryItem(name: "after_id", value: String(afterId)),
             URLQueryItem(name: "limit", value: String(limit))
         ]
         return try await request(path: "/messages", method: "GET", token: token, query: query)
     }
 
-    func poll(token: String, afterId: Int, timeout: Int = 25) async throws -> MessageListResponse {
+    func poll(
+        token: String, topicId: Int = 1, afterId: Int, timeout: Int = 25
+    ) async throws -> MessageListResponse {
         let query = [
+            URLQueryItem(name: "topic_id", value: String(topicId)),
             URLQueryItem(name: "after_id", value: String(afterId)),
             URLQueryItem(name: "timeout", value: String(timeout))
         ]
@@ -90,6 +98,63 @@ struct RelayClient {
     func heartbeat(token: String) async throws {
         let _: HeartbeatResponse = try await request(
             path: "/heartbeat", method: "POST", token: token, jsonBody: [String: Any]())
+    }
+
+    // MARK: - 话题 / 搜索 / 设备状态（v1.0.14）
+
+    func fetchTopics(token: String) async throws -> [RelayTopic] {
+        let response: TopicListResponse = try await request(
+            path: "/topics", method: "GET", token: token)
+        return response.topics
+    }
+
+    func createTopic(token: String, name: String) async throws -> RelayTopic {
+        let response: TopicResponse = try await request(
+            path: "/topics", method: "POST", token: token,
+            jsonBody: ["name": name])
+        return response.topic
+    }
+
+    func renameTopic(token: String, topicId: Int, name: String) async throws -> RelayTopic {
+        let response: TopicResponse = try await request(
+            path: "/topics/\(topicId)", method: "PATCH", token: token,
+            jsonBody: ["name": name])
+        return response.topic
+    }
+
+    /// 主对话（id=1）不可删，中继会回 400。
+    func deleteTopic(token: String, topicId: Int) async throws {
+        let _: OkResponse = try await request(
+            path: "/topics/\(topicId)", method: "DELETE", token: token)
+    }
+
+    /// 全文搜索（所有话题，倒序）。关键词只发给中继，不记远程日志。
+    func search(token: String, query: String) async throws -> [RelayMessage] {
+        let items = [URLQueryItem(name: "q", value: query)]
+        let response: SearchResponse = try await request(
+            path: "/search", method: "GET", token: token, query: items)
+        return response.messages
+    }
+
+    /// 状态页用：超时设短（5 秒），不卡界面。
+    func deviceStatus(token: String) async throws -> DeviceStatus {
+        try await request(
+            path: "/device/status", method: "GET", token: token,
+            timeoutInterval: 5)
+    }
+
+    /// 状态页附件占用（超时 5 秒）。
+    func deviceStorage(token: String) async throws -> DeviceStorage {
+        try await request(
+            path: "/device/storage", method: "GET", token: token,
+            timeoutInterval: 5)
+    }
+
+    /// 清理 VPS 上 days 天前的附件文件（消息保留）。删除可能稍慢，超时放宽。
+    func cleanupStorage(token: String, days: Int = 30) async throws -> StorageCleanupResult {
+        try await request(
+            path: "/device/storage/cleanup", method: "POST", token: token,
+            jsonBody: ["days": days], timeoutInterval: 30)
     }
 
     // MARK: - 附件（Bearer device_token，上限 20MB）

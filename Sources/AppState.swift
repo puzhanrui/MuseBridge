@@ -27,7 +27,14 @@ enum ConnectionState {
 @MainActor
 final class AppState: ObservableObject {
     @Published private(set) var isPaired: Bool
+    /// 当前话题的消息（界面只显示这一份）；各话题消息在 buckets 里隔离存放。
     @Published private(set) var messages: [RelayMessage] = []
+    @Published private(set) var topics: [RelayTopic] = []
+    @Published private(set) var currentTopicId: Int
+    /// 搜索跳转要定位高亮的消息 id；聊天页滚动到它并短暂高亮后清掉。
+    @Published var highlightMessageId: Int?
+    /// 分享收件箱里待发送条数（失败保留时聊天页显示重试条）。
+    @Published private(set) var shareInboxPendingCount: Int = 0
     @Published private(set) var connectionState: ConnectionState = .disconnected
     @Published private(set) var relayBaseURL: String
     @Published var notice: String?
@@ -35,6 +42,9 @@ final class AppState: ObservableObject {
     @Published private(set) var backgroundReminderEnabled: Bool
 
     private var deviceToken: String?
+    /// 按话题隔离的消息桶（服务端消息 + 本地乐观消息），互不串话。
+    private var buckets: [Int: [RelayMessage]] = [:]
+    private var isImportingShare = false
     private var pollTask: Task<Void, Never>?
     private var pollGeneration = 0
     private var nextTempId = -1
@@ -45,7 +55,9 @@ final class AppState: ObservableObject {
 
     private static let relayURLKey = "relayBaseURL"
     private static let backgroundReminderKey = "backgroundReminderEnabled"
-    private static let cacheKey = "cachedMessagesV1"
+    private static let currentTopicKey = "currentTopicIdV1"
+    /// v1.0.13 及以前的单话题缓存，迁移到主对话后不再写。
+    private static let legacyCacheKey = "cachedMessagesV1"
     private static let maxCachedMessages = 200
     static let maxAttachmentBytes = 20 * 1024 * 1024   // 中继上限 20MB
 
@@ -56,7 +68,31 @@ final class AppState: ObservableObject {
             forKey: AppState.backgroundReminderKey)
         deviceToken = KeychainStore.loadToken()
         isPaired = deviceToken != nil
-        messages = AppState.loadCache()
+        // 当前话题持久化、冷启动恢复；话题列表拉回来后若已被删会切回主对话。
+        let savedTopic = UserDefaults.standard.integer(forKey: AppState.currentTopicKey)
+        currentTopicId = savedTopic > 0 ? savedTopic : 1
+        buckets[1] = AppState.loadCache(topicId: 1)
+        if currentTopicId != 1 {
+            buckets[currentTopicId] = AppState.loadCache(topicId: currentTopicId)
+        }
+        messages = buckets[currentTopicId] ?? []
+        shareInboxPendingCount = ShareInboxStore.pendingCount()
+    }
+
+    var currentTopic: RelayTopic? {
+        topics.first { $0.id == currentTopicId }
+    }
+
+    var currentTopicName: String {
+        if let topic = currentTopic { return topic.displayName }
+        return currentTopicId == 1 ? "主对话" : "话题 \(currentTopicId)"
+    }
+
+    func topicName(for topicId: Int) -> String {
+        if let topic = topics.first(where: { $0.id == topicId }) {
+            return topic.displayName
+        }
+        return topicId == 1 ? "主对话" : "话题 \(topicId)"
     }
 
     private var client: RelayClient { RelayClient(baseURLString: relayBaseURL) }
@@ -90,11 +126,16 @@ final class AppState: ObservableObject {
             BackgroundReminder.shared.startKeepAlive()
         }
         await startChatSession()
+        checkShareInbox()
     }
 
     func handleForeground() {
-        guard isPaired else { return }
+        guard isPaired else {
+            shareInboxPendingCount = ShareInboxStore.pendingCount()
+            return
+        }
         Task { await startChatSession() }
+        checkShareInbox()
     }
 
     func handleBackground() {
@@ -153,7 +194,8 @@ final class AppState: ObservableObject {
         }
         connectionState = .connecting
         Task { try? await client.heartbeat(token: token) }
-        await loadHistory()
+        await refreshTopics()
+        await loadHistory(topicId: currentTopicId)
         startPolling()
     }
 
@@ -168,6 +210,8 @@ final class AppState: ObservableObject {
             BackgroundReminder.shared.startKeepAlive()
         }
         Task { await startChatSession() }
+        // 配对前分享进来的内容这时导入发送，不丢。
+        checkShareInbox()
     }
 
     func unbind() {
@@ -179,8 +223,13 @@ final class AppState: ObservableObject {
         deviceToken = nil
         isPaired = false
         messages = []
+        topics = []
+        buckets = [:]
+        currentTopicId = 1
+        highlightMessageId = nil
+        UserDefaults.standard.removeObject(forKey: AppState.currentTopicKey)
         connectionState = .disconnected
-        UserDefaults.standard.removeObject(forKey: AppState.cacheKey)
+        AppState.clearAllCaches()
         // 附件缓存和待发送文件一并清掉，不留上一配对的文件。
         imageDataCache.removeAll()
         try? FileManager.default.removeItem(at: AppState.attachmentsDirectory)
@@ -206,31 +255,38 @@ final class AppState: ObservableObject {
 
     // MARK: - 历史与长轮询
 
-    private var latestServerId: Int {
-        messages.map { $0.id }.filter { $0 > 0 }.max() ?? 0
+    private func latestServerId(topicId: Int) -> Int {
+        (buckets[topicId] ?? []).map { $0.id }.filter { $0 > 0 }.max() ?? 0
     }
 
-    private func loadHistory() async {
+    /// 拉某话题历史：从头分页到最新，只保留最近一段（merge 里截断）。
+    /// 用服务端全量替换该话题的服务端消息（本地未发出的保留），
+    /// 这样别处删掉/改掉的不会在本地残留。
+    private func loadHistory(topicId: Int) async {
         guard let token = deviceToken else { return }
         do {
-            // 从头分页拉到最新，只保留最近一段，避免历史很长时一次拉不全。
             var afterId = 0
             var collected: [RelayMessage] = []
             for _ in 0..<20 {
-                let page = try await client.fetchMessages(token: token, afterId: afterId, limit: 200)
+                let page = try await client.fetchMessages(
+                    token: token, topicId: topicId, afterId: afterId, limit: 200)
                 collected.append(contentsOf: page.messages)
                 guard let last = page.messages.last, last.id < page.latestId else { break }
                 afterId = last.id
             }
-            merge(collected)
-            connectionState = .connected
+            replaceServerMessages(topicId: topicId, with: collected)
+            if topicId == currentTopicId {
+                connectionState = .connected
+            }
         } catch let error as RelayError where error.isUnauthorized {
             handleUnauthorized()
         } catch is CancellationError {
             // 忽略
         } catch {
-            log("history_fail", "\(error)", level: "error")
-            connectionState = .disconnected
+            log("history_fail", "topic=\(topicId) \(error)", level: "error")
+            if topicId == currentTopicId {
+                connectionState = .disconnected
+            }
         }
     }
 
@@ -244,18 +300,22 @@ final class AppState: ObservableObject {
     }
 
     private func pollLoop(generation: Int) async {
+        // 长轮询只跟当前话题；切换话题会取消本轮并按新话题重启。
+        let topicId = currentTopicId
         var backoffSeconds: UInt64 = 2
         while !Task.isCancelled {
-            guard let token = deviceToken else { break }
+            guard let token = deviceToken, generation == pollGeneration else { break }
             do {
-                let result = try await client.poll(token: token, afterId: latestServerId, timeout: 25)
-                if Task.isCancelled { break }
+                let result = try await client.poll(
+                    token: token, topicId: topicId,
+                    afterId: latestServerId(topicId: topicId), timeout: 25)
+                if Task.isCancelled || generation != pollGeneration { break }
                 if !result.messages.isEmpty {
-                    merge(result.messages, notifyNewAssistant: true)
+                    merge(result.messages, topicId: topicId, notifyNewAssistant: true)
                 }
                 connectionState = .connected
                 backoffSeconds = 2
-                await syncRecentStatuses()
+                await syncRecentStatuses(topicId: topicId)
             } catch let error as RelayError where error.isUnauthorized {
                 handleUnauthorized()
                 break
@@ -276,49 +336,70 @@ final class AppState: ObservableObject {
 
     /// 状态变化（已送达→处理中→已回复）发生在旧消息上，
     /// 长轮询只带新消息时靠这里补拉最近一段合并状态。
-    private func syncRecentStatuses() async {
+    private func syncRecentStatuses(topicId: Int) async {
         guard let token = deviceToken else { return }
-        let hasPendingUserMessage = messages.contains {
+        let hasPendingUserMessage = (buckets[topicId] ?? []).contains {
             $0.isUser && ($0.status == "delivered" || $0.status == "processing")
         }
         guard hasPendingUserMessage else { return }
-        let afterId = max(0, latestServerId - 50)
-        if let page = try? await client.fetchMessages(token: token, afterId: afterId, limit: 100) {
-            merge(page.messages)
+        let afterId = max(0, latestServerId(topicId: topicId) - 50)
+        if let page = try? await client.fetchMessages(
+            token: token, topicId: topicId, afterId: afterId, limit: 100) {
+            merge(page.messages, topicId: topicId)
         }
     }
 
     // MARK: - 发送文字
 
+    /// 发到当前话题（发送瞬间锁定话题，之后切换话题不串话）。
     func send(text rawText: String) {
+        Task { await sendAndWait(text: rawText, topicId: currentTopicId) }
+    }
+
+    /// 同 send，但等服务端确认后返回成败（分享导入要据此清收件箱）。
+    @discardableResult
+    func sendAndWait(text rawText: String, topicId: Int) async -> Bool {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, deviceToken != nil else { return }
+        guard !text.isEmpty, deviceToken != nil else { return false }
         let clientId = UUID().uuidString
         let now = Date().timeIntervalSince1970
         let temp = RelayMessage(
-            id: nextTempId, clientId: clientId, role: "user", type: "text",
+            id: nextTempId, topicId: topicId, clientId: clientId,
+            role: "user", type: "text",
             text: text, status: "sending", inReplyTo: nil,
             createdAt: now, updatedAt: now)
         nextTempId -= 1
-        messages.append(temp)
-        sortMessages()
-        Task { await deliver(temp) }
+        appendLocal(temp)
+        return await deliver(temp)
     }
 
-    private func deliver(_ temp: RelayMessage) async {
-        guard let token = deviceToken, let clientId = temp.clientId else { return }
+    @discardableResult
+    private func deliver(_ temp: RelayMessage) async -> Bool {
+        guard let token = deviceToken, let clientId = temp.clientId else { return false }
         do {
-            let saved = try await client.sendMessage(token: token, clientId: clientId, text: temp.text)
-            log("send_text_ok", "len=\(temp.text.count)")
-            merge([saved])
+            let saved = try await client.sendMessage(
+                token: token, clientId: clientId, text: temp.text,
+                topicId: temp.topicId)
+            log("send_text_ok", "topic=\(temp.topicId) len=\(temp.text.count)")
+            merge([saved], topicId: temp.topicId)
             connectionState = .connected
+            return true
         } catch let error as RelayError where error.isUnauthorized {
             handleUnauthorized()
+            return false
         } catch {
-            log("send_text_fail", "\(error)", level: "error")
-            markFailed(clientId: clientId)
+            log("send_text_fail", "topic=\(temp.topicId) \(error)", level: "error")
+            markFailed(clientId: clientId, topicId: temp.topicId)
             connectionState = .disconnected
+            return false
         }
+    }
+
+    /// 本地乐观消息进它所属话题的桶；是当前话题才刷新界面。
+    private func appendLocal(_ temp: RelayMessage) {
+        var bucket = buckets[temp.topicId] ?? AppState.loadCache(topicId: temp.topicId)
+        bucket.append(temp)
+        setBucket(topicId: temp.topicId, messages: sorted(bucket))
     }
 
     // MARK: - 发送附件（图片/文件）
@@ -333,19 +414,49 @@ final class AppState: ObservableObject {
         items: [(data: Data, filename: String, mime: String)],
         caption: String = ""
     ) -> Bool {
-        guard deviceToken != nil, !items.isEmpty else { return false }
+        // 同步校验+乐观上屏在 queueAttachments 里做（界面要立刻知道能不能清输入区），
+        // 真正上传在后台；分享导入走 sendAttachmentsAndWait 等结果。
+        guard let temp = queueAttachments(
+            items: items, caption: caption, topicId: currentTopicId) else {
+            return false
+        }
+        Task { await deliverAttachment(temp) }
+        return true
+    }
+
+    /// 分享导入用：排队并等上传+发送完成，返回成败。
+    @discardableResult
+    func sendAttachmentsAndWait(
+        items: [(data: Data, filename: String, mime: String)],
+        caption: String = "",
+        topicId: Int
+    ) async -> Bool {
+        guard let temp = queueAttachments(
+            items: items, caption: caption, topicId: topicId) else {
+            return false
+        }
+        return await deliverAttachment(temp)
+    }
+
+    /// 校验、存 pending、乐观上屏，返回待发送的乐观消息；校验没过返回 nil。
+    private func queueAttachments(
+        items: [(data: Data, filename: String, mime: String)],
+        caption: String,
+        topicId: Int
+    ) -> RelayMessage? {
+        guard deviceToken != nil, !items.isEmpty else { return nil }
         guard items.count <= 4 else {
             notice = "一次最多发 4 个附件，多出来的请下一条再发。"
-            return false
+            return nil
         }
         for item in items {
             guard !item.data.isEmpty else {
                 notice = "有文件是空的，发不了。"
-                return false
+                return nil
             }
             guard item.data.count <= AppState.maxAttachmentBytes else {
                 notice = "文件太大了（\(RelayAttachment.formatBytes(item.data.count))），最大支持 20MB，换个小一点的再发。"
-                return false
+                return nil
             }
         }
 
@@ -367,13 +478,13 @@ final class AppState: ObservableObject {
             }
         } catch {
             notice = "文件保存失败，请再选一次。"
-            return false
+            return nil
         }
 
         let allImages = items.allSatisfy { $0.mime.lowercased().hasPrefix("image/") }
         let now = Date().timeIntervalSince1970
         let temp = RelayMessage(
-            id: nextTempId, clientId: clientId, role: "user",
+            id: nextTempId, topicId: topicId, clientId: clientId, role: "user",
             type: allImages ? "image" : "file",
             text: caption.trimmingCharacters(in: .whitespacesAndNewlines),
             status: "sending", inReplyTo: nil,
@@ -382,30 +493,29 @@ final class AppState: ObservableObject {
             localAttachmentPath: localPaths.first,
             localAttachmentPaths: localPaths)
         nextTempId -= 1
-        messages.append(temp)
-        sortMessages()
-        Task { await deliverAttachment(temp) }
-        return true
+        appendLocal(temp)
+        return temp
     }
 
-    private func deliverAttachment(_ temp: RelayMessage) async {
-        guard let token = deviceToken, let clientId = temp.clientId else { return }
+    @discardableResult
+    private func deliverAttachment(_ temp: RelayMessage) async -> Bool {
+        guard let token = deviceToken, let clientId = temp.clientId else { return false }
         let localPaths = temp.localAttachmentPaths.isEmpty
             ? [temp.localAttachmentPath].compactMap { $0 }
             : temp.localAttachmentPaths
         guard localPaths.count == temp.attachments.count, !localPaths.isEmpty else {
-            markFailed(clientId: clientId)
+            markFailed(clientId: clientId, topicId: temp.topicId)
             notice = "本地文件已不在了，请重新选择发送。"
-            return
+            return false
         }
         do {
             var uploadedIds: [String] = []
             for (index, placeholder) in temp.attachments.enumerated() {
                 guard let data = try? Data(
                     contentsOf: URL(fileURLWithPath: localPaths[index])) else {
-                    markFailed(clientId: clientId)
+                    markFailed(clientId: clientId, topicId: temp.topicId)
                     notice = "本地文件已不在了，请重新选择发送。"
-                    return
+                    return false
                 }
                 let uploaded = try await client.uploadAttachment(
                     token: token, data: data,
@@ -416,30 +526,35 @@ final class AppState: ObservableObject {
             }
             let saved = try await client.sendMessage(
                 token: token, clientId: clientId, text: temp.text,
-                type: temp.type, attachmentIds: uploadedIds)
-            log("send_attachments_ok", "count=\(uploadedIds.count)")
-            merge([saved])
+                type: temp.type, attachmentIds: uploadedIds,
+                topicId: temp.topicId)
+            log("send_attachments_ok",
+                "topic=\(temp.topicId) count=\(uploadedIds.count)")
+            merge([saved], topicId: temp.topicId)
             connectionState = .connected
             for path in localPaths {
                 try? FileManager.default.removeItem(atPath: path)
             }
+            return true
         } catch let error as RelayError where error.isUnauthorized {
             handleUnauthorized()
+            return false
         } catch {
-            log("send_attachment_fail", "\(error)", level: "error")
+            log("send_attachment_fail", "topic=\(temp.topicId) \(error)", level: "error")
             // 保留 pending 文件，状态置失败，点按重试复用本地文件重新上传。
-            markFailed(clientId: clientId)
+            markFailed(clientId: clientId, topicId: temp.topicId)
             connectionState = .disconnected
+            return false
         }
     }
 
     func retry(message: RelayMessage) {
-        // 以列表里的最新版本为准（带 localAttachmentPath），不用界面传来的旧拷贝。
-        guard let current = messages.first(where: { $0.id == message.id }),
+        // 以所属话题桶里的最新版本为准（带 localAttachmentPath），不用界面传来的旧拷贝。
+        let bucket = buckets[message.topicId] ?? []
+        guard let current = bucket.first(where: { $0.id == message.id }),
               current.isLocalOnly, current.status == "failed" else { return }
-        if let index = messages.firstIndex(where: { $0.id == current.id }) {
-            messages[index].status = "sending"
-        }
+        updateLocalStatus(clientId: current.clientId, topicId: current.topicId,
+                          status: "sending")
         if !current.localAttachmentPaths.isEmpty || current.localAttachmentPath != nil || current.type == "image" || current.type == "file" {
             Task { await deliverAttachment(current) }
         } else {
@@ -447,10 +562,17 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func markFailed(clientId: String) {
-        if let index = messages.firstIndex(where: { $0.clientId == clientId && $0.isLocalOnly }) {
-            messages[index].status = "failed"
-        }
+    private func markFailed(clientId: String, topicId: Int) {
+        updateLocalStatus(clientId: clientId, topicId: topicId, status: "failed")
+    }
+
+    private func updateLocalStatus(clientId: String?, topicId: Int, status: String) {
+        guard var bucket = buckets[topicId],
+              let index = bucket.firstIndex(where: {
+                  $0.clientId == clientId && $0.isLocalOnly
+              }) else { return }
+        bucket[index].status = status
+        setBucket(topicId: topicId, messages: bucket)
     }
 
     // MARK: - 附件下载与缓存
@@ -537,41 +659,364 @@ final class AppState: ObservableObject {
         return name
     }
 
-    // MARK: - 合并与缓存
+    // MARK: - 话题（多话题 + 搜索，v1.0.14）
 
-    /// 按服务端 id 合并；乐观消息按 client_id 被服务端版本替换，去重。
-    private func merge(_ incoming: [RelayMessage], notifyNewAssistant: Bool = false) {
+    /// 拉话题列表；当前话题已被删（或列表里没有）就切回主对话。
+    /// 拉失败不清空已有列表（离线时还能看缓存话题名）。
+    func refreshTopics() async {
+        guard let token = deviceToken else { return }
+        do {
+            let fetched = try await client.fetchTopics(token: token)
+            topics = fetched.sorted { $0.id < $1.id }
+            if !topics.contains(where: { $0.id == currentTopicId }) {
+                log("topic_gone_fallback_main", "topic=\(currentTopicId)")
+                switchTopic(to: 1)
+            }
+        } catch let error as RelayError where error.isUnauthorized {
+            handleUnauthorized()
+        } catch {
+            log("topics_fail", "\(error)", level: "error")
+        }
+    }
+
+    /// 切换话题：先上缓存、持久化、重启长轮询，再拉该话题历史。
+    func switchTopic(to topicId: Int) {
+        guard topicId != currentTopicId else {
+            messages = buckets[topicId] ?? messages
+            return
+        }
+        currentTopicId = topicId
+        UserDefaults.standard.set(topicId, forKey: AppState.currentTopicKey)
+        if buckets[topicId] == nil {
+            buckets[topicId] = AppState.loadCache(topicId: topicId)
+        }
+        messages = buckets[topicId] ?? []
+        log("topic_switch", "topic=\(topicId)")
+        restartPollingForCurrentTopic()
+    }
+
+    private func restartPollingForCurrentTopic() {
+        pollGeneration += 1
+        pollTask?.cancel()
+        pollTask = nil
+        guard isPaired else { return }
+        let topicId = currentTopicId
+        Task {
+            await loadHistory(topicId: topicId)
+            if topicId == currentTopicId {
+                startPolling()
+            }
+        }
+    }
+
+    /// 新建话题，成功返回新话题（界面随后切换过去）；失败弹提示返回 nil。
+    func createTopic(name: String) async -> RelayTopic? {
+        guard let token = deviceToken else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            notice = "话题名不能为空。"
+            return nil
+        }
+        do {
+            let topic = try await client.createTopic(token: token, name: trimmed)
+            if let index = topics.firstIndex(where: { $0.id == topic.id }) {
+                topics[index] = topic
+            } else {
+                topics.append(topic)
+                topics.sort { $0.id < $1.id }
+            }
+            log("topic_create", "topic=\(topic.id)")
+            return topic
+        } catch let error as RelayError where error.isUnauthorized {
+            handleUnauthorized()
+            return nil
+        } catch {
+            log("topic_create_fail", "\(error)", level: "error")
+            notice = "新建话题失败：\((error as? LocalizedError)?.errorDescription ?? "请稍后再试")"
+            return nil
+        }
+    }
+
+    @discardableResult
+    func renameTopic(topicId: Int, name: String) async -> Bool {
+        guard let token = deviceToken else { return false }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            notice = "话题名不能为空。"
+            return false
+        }
+        do {
+            let topic = try await client.renameTopic(
+                token: token, topicId: topicId, name: trimmed)
+            if let index = topics.firstIndex(where: { $0.id == topic.id }) {
+                topics[index] = topic
+            }
+            log("topic_rename", "topic=\(topicId)")
+            return true
+        } catch let error as RelayError where error.isUnauthorized {
+            handleUnauthorized()
+            return false
+        } catch {
+            log("topic_rename_fail", "topic=\(topicId) \(error)", level: "error")
+            notice = "改名失败，请稍后再试。"
+            return false
+        }
+    }
+
+    /// 删除话题（主对话不可删，界面已拦、中继也会 400）。
+    /// 删的是当前话题就切回主对话；本地桶与缓存一并清掉。
+    @discardableResult
+    func deleteTopic(topicId: Int) async -> Bool {
+        guard topicId != 1, let token = deviceToken else { return false }
+        do {
+            try await client.deleteTopic(token: token, topicId: topicId)
+            topics.removeAll { $0.id == topicId }
+            buckets[topicId] = nil
+            AppState.clearCache(topicId: topicId)
+            log("topic_delete", "topic=\(topicId)")
+            if currentTopicId == topicId {
+                switchTopic(to: 1)
+            }
+            return true
+        } catch let error as RelayError where error.isUnauthorized {
+            handleUnauthorized()
+            return false
+        } catch {
+            log("topic_delete_fail", "topic=\(topicId) \(error)", level: "error")
+            notice = "删除话题失败，请稍后再试。"
+            return false
+        }
+    }
+
+    /// 全文搜索（所有话题）。只记结果条数，不记关键词。
+    func search(query: String) async throws -> [RelayMessage] {
+        guard let token = deviceToken else {
+            throw RelayError.http(status: 401, message: "尚未配对")
+        }
+        let results = try await client.search(token: token, query: query)
+        log("search", "results=\(results.count)")
+        return results
+    }
+
+    /// 点搜索结果：切到该话题、确保该消息已加载，然后高亮定位。
+    /// 消息不在最近一段里时按 after_id=该消息-1 拉一窗（该消息起 60 条）
+    /// 替换当前显示段，长轮询随后会把更新的消息补回来；
+    /// 该消息之前的更早历史这一窗里没有（契约只有 after_id，拉不到之前）。
+    func openSearchResult(_ rawTarget: RelayMessage) {
+        var target = rawTarget
+        if target.topicId <= 0 { target.topicId = 1 }
+        log("search_open", "topic=\(target.topicId) msg=\(target.id)")
+        Task {
+            if target.topicId != currentTopicId {
+                switchTopic(to: target.topicId)
+            }
+            if !(buckets[target.topicId] ?? []).contains(where: { $0.id == target.id }),
+               let token = deviceToken {
+                if let page = try? await client.fetchMessages(
+                    token: token, topicId: target.topicId,
+                    afterId: max(0, target.id - 1), limit: 60) {
+                    replaceServerMessages(topicId: target.topicId, with: page.messages)
+                }
+            }
+            // 等搜索页收起动画结束再高亮滚动，避免滚在 sheet 下面看不见。
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if target.topicId == currentTopicId {
+                highlightMessageId = target.id
+            }
+        }
+    }
+
+    /// 状态页：中继设备状态（超时 5 秒在 RelayClient 里设）。
+    func fetchDeviceStatus() async throws -> DeviceStatus {
+        guard let token = deviceToken else {
+            throw RelayError.http(status: 401, message: "尚未配对")
+        }
+        return try await client.deviceStatus(token: token)
+    }
+
+    /// 状态页：附件占用统计。
+    func fetchDeviceStorage() async throws -> DeviceStorage {
+        guard let token = deviceToken else {
+            throw RelayError.http(status: 401, message: "尚未配对")
+        }
+        return try await client.deviceStorage(token: token)
+    }
+
+    /// 清理 30 天前附件文件（消息保留）。只记事件和数量，不记内容。
+    func cleanupOldAttachments() async throws -> StorageCleanupResult {
+        guard let token = deviceToken else {
+            throw RelayError.http(status: 401, message: "尚未配对")
+        }
+        do {
+            let result = try await client.cleanupStorage(token: token, days: 30)
+            log("storage_cleanup",
+                "deleted=\(result.deletedCount) freed=\(result.freedBytes)")
+            return result
+        } catch {
+            log("storage_cleanup_fail", "\(error)", level: "error")
+            throw error
+        }
+    }
+
+    // MARK: - 分享收件箱导入（v1.0.14）
+
+    /// 打开 musebridge://share：带 text 参数是扩展的降级传法（共享容器不可用），
+    /// 无参数就检查共享收件箱。
+    func handleShareURL(_ url: URL) {
+        guard url.scheme?.lowercased() == ShareInboxStore.urlScheme else { return }
+        log("share_url_open", "host=\(url.host ?? "-")")
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let text = components.queryItems?.first(where: { $0.name == "text" })?.value,
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard isPaired else {
+                notice = "先完成配对，分享内容才能发给 Muse。"
+                return
+            }
+            notice = "已收到分享内容，正在发送到「\(currentTopicName)」…"
+            Task {
+                let ok = await sendAndWait(text: text, topicId: currentTopicId)
+                notice = ok ? "分享内容已发送" : "分享内容发送失败，点气泡可重试"
+                log(ok ? "share_import_ok" : "share_import_fail", "via=url")
+            }
+            return
+        }
+        checkShareInbox()
+    }
+
+    /// 启动/回前台/打开分享链接时检查收件箱，导入发到当前话题。
+    /// 成功清条目；失败保留，聊天页显示重试条，下次回前台也会再试。
+    func checkShareInbox() {
+        shareInboxPendingCount = ShareInboxStore.pendingCount()
+        guard shareInboxPendingCount > 0, !isImportingShare else { return }
+        guard isPaired else {
+            notice = "有 \(shareInboxPendingCount) 条分享内容待发送，先完成配对。"
+            return
+        }
+        isImportingShare = true
+        let topicId = currentTopicId
+        notice = "已收到分享内容，正在发送到「\(currentTopicName)」…"
+        Task {
+            let items = ShareInboxStore.load()
+            var succeeded: Set<String> = []
+            for item in items {
+                let ok: Bool
+                if let data = ShareInboxStore.imageData(for: item), !data.isEmpty {
+                    var filename = item.imageFilename.map {
+                        ($0 as NSString).lastPathComponent
+                    } ?? "shared.jpg"
+                    // 收件箱里文件名带条目 id 前缀，发出去时去掉。
+                    if filename.hasPrefix("\(item.id)-") {
+                        filename = String(filename.dropFirst(item.id.count + 1))
+                    }
+                    ok = await sendAttachmentsAndWait(
+                        items: [(data: data, filename: filename,
+                                 mime: item.imageMime ?? "image/jpeg")],
+                        caption: item.combinedText,
+                        topicId: topicId)
+                } else if !item.combinedText.isEmpty {
+                    ok = await sendAndWait(text: item.combinedText, topicId: topicId)
+                } else {
+                    // 空条目（无文字无图）直接清掉，不堵收件箱。
+                    ok = true
+                }
+                if ok {
+                    succeeded.insert(item.id)
+                }
+            }
+            ShareInboxStore.remove(itemIds: succeeded)
+            shareInboxPendingCount = ShareInboxStore.pendingCount()
+            isImportingShare = false
+            if shareInboxPendingCount == 0 {
+                notice = "分享内容已发送"
+                log("share_import_ok", "count=\(succeeded.count) topic=\(topicId)")
+            } else {
+                notice = "有 \(shareInboxPendingCount) 条分享内容没发出去，已保留，可点重试。"
+                log("share_import_fail",
+                    "left=\(shareInboxPendingCount) topic=\(topicId)", level: "error")
+            }
+        }
+    }
+
+    func retryShareInbox() {
+        log("share_import_retry")
+        checkShareInbox()
+    }
+
+    // MARK: - 合并与缓存（按话题隔离）
+
+    private func setBucket(topicId: Int, messages newMessages: [RelayMessage]) {
+        buckets[topicId] = newMessages
+        if topicId == currentTopicId {
+            messages = newMessages
+        }
+        let serverMessages = newMessages.filter { !$0.isLocalOnly }
+        saveCache(topicId: topicId, serverMessages: serverMessages)
+    }
+
+    private func sorted(_ list: [RelayMessage]) -> [RelayMessage] {
+        let server = list.filter { !$0.isLocalOnly }.sorted { $0.id < $1.id }
+        let locals = list.filter { $0.isLocalOnly }
+            .sorted { $0.createdAt < $1.createdAt }
+        return server + locals
+    }
+
+    /// 按服务端 id 合并进所属话题桶；乐观消息按 client_id 被服务端版本替换。
+    /// incoming 的 topicId 以服务端字段为准，topicId 参数是兜底（旧中继不带时）。
+    private func merge(
+        _ incoming: [RelayMessage], topicId: Int, notifyNewAssistant: Bool = false
+    ) {
         guard !incoming.isEmpty else { return }
         if notifyNewAssistant {
-            notifyIfBackgrounded(incoming)
+            notifyIfBackgrounded(incoming, topicId: topicId)
         }
+        var bucket = buckets[topicId] ?? AppState.loadCache(topicId: topicId)
         var byId: [Int: RelayMessage] = [:]
-        for message in messages where !message.isLocalOnly {
+        for message in bucket where !message.isLocalOnly {
             byId[message.id] = message
         }
         let incomingClientIds = Set(incoming.compactMap { $0.clientId })
-        var locals = messages.filter {
+        let locals = bucket.filter {
             $0.isLocalOnly && !incomingClientIds.contains($0.clientId ?? "")
         }
-        for message in incoming {
+        for var message in incoming {
+            // 服务端没带 topic_id（旧数据）时归到正在拉的话题，避免串话。
+            if message.topicId <= 0 { message.topicId = topicId }
             byId[message.id] = message
         }
-        // 只保留最近一段服务端消息，本地未发出的始终保留。
         var serverMessages = byId.values.sorted { $0.id < $1.id }
         if serverMessages.count > AppState.maxCachedMessages {
             serverMessages = Array(serverMessages.suffix(AppState.maxCachedMessages))
         }
-        locals.sort { $0.createdAt < $1.createdAt }
-        messages = serverMessages + locals
-        saveCache(serverMessages)
+        bucket = serverMessages + locals.sorted { $0.createdAt < $1.createdAt }
+        setBucket(topicId: topicId, messages: bucket)
+    }
+
+    /// 历史全量/搜索窗口：服务端段整体替换，本地未发出的保留。
+    private func replaceServerMessages(topicId: Int, with server: [RelayMessage]) {
+        let bucket = buckets[topicId] ?? []
+        let serverClientIds = Set(server.compactMap { $0.clientId })
+        let locals = bucket.filter {
+            $0.isLocalOnly && !serverClientIds.contains($0.clientId ?? "")
+        }
+        var normalized = server
+        for index in normalized.indices where normalized[index].topicId <= 0 {
+            normalized[index].topicId = topicId
+        }
+        var serverMessages = normalized.sorted { $0.id < $1.id }
+        if serverMessages.count > AppState.maxCachedMessages {
+            serverMessages = Array(serverMessages.suffix(AppState.maxCachedMessages))
+        }
+        setBucket(topicId: topicId,
+                  messages: serverMessages + locals.sorted { $0.createdAt < $1.createdAt })
     }
 
     /// 后台提醒开着且 App 不在前台时，新到的 Muse 消息弹本地通知。
     /// 只认以前没见过的服务端 id，历史补拉/状态同步不弹。
-    private func notifyIfBackgrounded(_ incoming: [RelayMessage]) {
+    private func notifyIfBackgrounded(_ incoming: [RelayMessage], topicId: Int) {
         guard backgroundReminderEnabled,
               UIApplication.shared.applicationState != .active else { return }
-        let knownIds = Set(messages.filter { !$0.isLocalOnly }.map { $0.id })
+        let knownIds = Set((buckets[topicId] ?? [])
+            .filter { !$0.isLocalOnly }.map { $0.id })
         let fresh = incoming.filter {
             !$0.isUser && !$0.isProgress && !$0.isLocalOnly && !knownIds.contains($0.id)
         }
@@ -588,23 +1033,45 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func sortMessages() {
-        let server = messages.filter { !$0.isLocalOnly }.sorted { $0.id < $1.id }
-        let locals = messages.filter { $0.isLocalOnly }.sorted { $0.createdAt < $1.createdAt }
-        messages = server + locals
+    private static func cacheKey(topicId: Int) -> String {
+        "cachedMessagesV2-topic-\(topicId)"
     }
 
-    private func saveCache(_ serverMessages: [RelayMessage]) {
+    private func saveCache(topicId: Int, serverMessages: [RelayMessage]) {
         if let data = try? JSONEncoder().encode(serverMessages) {
-            UserDefaults.standard.set(data, forKey: AppState.cacheKey)
+            UserDefaults.standard.set(data, forKey: AppState.cacheKey(topicId: topicId))
         }
     }
 
-    private static func loadCache() -> [RelayMessage] {
-        guard let data = UserDefaults.standard.data(forKey: cacheKey),
-              let decoded = try? JSONDecoder().decode([RelayMessage].self, from: data) else {
-            return []
+    private static func loadCache(topicId: Int) -> [RelayMessage] {
+        if let data = UserDefaults.standard.data(forKey: cacheKey(topicId: topicId)),
+           let decoded = try? JSONDecoder().decode([RelayMessage].self, from: data) {
+            return decoded
         }
-        return decoded
+        // 迁移：v1.0.13 的单话题缓存就是主对话历史。
+        if topicId == 1,
+           let data = UserDefaults.standard.data(forKey: legacyCacheKey),
+           let decoded = try? JSONDecoder().decode([RelayMessage].self, from: data) {
+            return decoded.map { message in
+                var copy = message
+                if copy.topicId <= 0 { copy.topicId = 1 }
+                return copy
+            }
+        }
+        return []
+    }
+
+    private static func clearCache(topicId: Int) {
+        UserDefaults.standard.removeObject(forKey: cacheKey(topicId: topicId))
+        if topicId == 1 {
+            UserDefaults.standard.removeObject(forKey: legacyCacheKey)
+        }
+    }
+
+    private static func clearAllCaches() {
+        for key in UserDefaults.standard.dictionaryRepresentation().keys
+        where key.hasPrefix("cachedMessagesV2-topic-") || key == legacyCacheKey {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 }

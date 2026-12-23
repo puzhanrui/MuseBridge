@@ -55,6 +55,13 @@ jobs:
           echo "DevelopmentRegion:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleDevelopmentRegion' "$APP/Info.plist"
           test -d "$APP/zh-Hans.lproj"
           ls "$APP/zh-Hans.lproj"
+          # 分享扩展必须真的嵌进包里（未签名 archive 若没嵌，CI 在这里失败，
+          # 不要把没有扩展的包当成功发出去）。
+          APPEX="$APP/PlugIns/MuseBridgeShare.appex"
+          test -d "$APPEX"
+          echo "ShareExtension BundleID:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APPEX/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$APPEX/Info.plist"
+          ls -R "$APP/PlugIns"
           # IPA 文件名带版本号（MuseBridge-v1.0.8.ipa），下载下来不会同名分不清。
           VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
           test -n "$VERSION"
@@ -84,7 +91,7 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="本版更新（v1.0.13）：1）修上下黑边，背景光晕铺满全屏（含状态栏与底部横条区）；2）语音输入，点输入栏麦克风说话转文字填进输入框，可改好再发；3）后台提醒，设置里打开后切后台也能收到 Muse 新消息通知（默认关，会费一点电）；4）快捷入口，输入框上方点一下发 CatFlix 最新版/查日志/待验清单/报告进度。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。支持文字、图片和文件双向收发（附件上限 20MB）。安装：下载 MuseBridge-v$VERSION.ipa，用巨魔打开安装即可，覆盖安装保留配对和数据。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。"
+          NOTES="本版更新（v1.0.14）：1）多话题+搜索：顶部点话题名可新建/改名/切换/删除话题（主对话不可删），左上角放大镜跨话题搜索，点结果切到该话题并定位高亮；2）助手消息 Markdown 排版：标题、加粗、列表、链接、代码块（可一键复制代码）、表格横向滑动；3）分享扩展：在别的 App 点分享选 Muse，文字/链接/图片发到当前话题（巨魔未签名下 App Group 未经真机验证，若共享容器不可用，文字/链接仍可发、图片请在 App 内发）；4）状态页：设置里进入，看中继连接、附件占用（可清理 30 天前附件，消息保留）、CatFlix 日志与 Agent2API 域名可达。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。支持文字、图片和文件双向收发（附件上限 20MB）。安装：下载 MuseBridge-v$VERSION.ipa，用巨魔打开安装即可，覆盖安装保留配对和数据。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。"
           if gh release view "$TAG" >/dev/null 2>&1; then
             # 同版本重跑：替换附件并更新说明，不重复建 Release。
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber

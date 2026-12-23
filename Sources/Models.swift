@@ -11,6 +11,7 @@ struct RelayAttachment: Codable, Identifiable, Equatable {
     var mime: String
     var size: Int               // 字节
     var sha256: String?         // 只有上传响应带，消息里的 attachments 没有这一项
+    var deleted: Bool? = nil    // VPS 上附件文件已被清理（消息保留），气泡显示占位不下载
 
     var isImage: Bool { mime.lowercased().hasPrefix("image/") }
     var isLocalPlaceholder: Bool { id.hasPrefix("local-") }
@@ -28,6 +29,7 @@ struct RelayAttachment: Codable, Identifiable, Equatable {
 
 struct RelayMessage: Codable, Identifiable, Equatable {
     var id: Int                 // 服务端 id；本地乐观消息用负数临时 id
+    var topicId: Int = 1        // 所属话题；旧缓存/旧中继没有此字段时按主对话（1）
     var clientId: String?
     var role: String            // "user" | "assistant"
     var type: String            // "text" | "progress" | "image" | "file" | 未知类型占位
@@ -52,6 +54,7 @@ struct RelayMessage: Codable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id
+        case topicId = "topic_id"
         case clientId = "client_id"
         case role
         case type
@@ -65,6 +68,7 @@ struct RelayMessage: Codable, Identifiable, Equatable {
 
     init(
         id: Int,
+        topicId: Int = 1,
         clientId: String?,
         role: String,
         type: String,
@@ -78,6 +82,7 @@ struct RelayMessage: Codable, Identifiable, Equatable {
         localAttachmentPaths: [String] = []
     ) {
         self.id = id
+        self.topicId = topicId
         self.clientId = clientId
         self.role = role
         self.type = type
@@ -94,6 +99,8 @@ struct RelayMessage: Codable, Identifiable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(Int.self, forKey: .id)
+        // 旧缓存（v1.0.13 及以前）没有 topic_id，全部归主对话，不能解码失败丢历史。
+        topicId = try container.decodeIfPresent(Int.self, forKey: .topicId) ?? 1
         clientId = try container.decodeIfPresent(String.self, forKey: .clientId)
         role = try container.decode(String.self, forKey: .role)
         type = try container.decode(String.self, forKey: .type)
@@ -111,6 +118,7 @@ struct RelayMessage: Codable, Identifiable, Equatable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
+        try container.encode(topicId, forKey: .topicId)
         try container.encodeIfPresent(clientId, forKey: .clientId)
         try container.encode(role, forKey: .role)
         try container.encode(type, forKey: .type)
@@ -212,5 +220,89 @@ enum RelayError: LocalizedError {
         case .decode:
             return "中继返回的数据看不懂，请稍后再试。"
         }
+    }
+}
+
+// MARK: - 话题 / 搜索 / 设备状态（v1.0.14 中继契约）
+
+struct RelayTopic: Codable, Identifiable, Equatable {
+    var id: Int
+    var name: String
+    var createdAt: Double
+    var updatedAt: Double
+    var messageCount: Int
+    var lastMessageAt: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case messageCount = "message_count"
+        case lastMessageAt = "last_message_at"
+    }
+
+    var isMain: Bool { id == 1 }
+    var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return isMain ? "主对话" : "话题 \(id)"
+    }
+}
+
+struct TopicListResponse: Decodable {
+    var topics: [RelayTopic]
+}
+
+struct TopicResponse: Decodable {
+    var topic: RelayTopic
+}
+
+struct OkResponse: Decodable {
+    var ok: Bool?
+}
+
+/// GET /search?q= 只回 messages（倒序），没有 latest_id，不能用 MessageListResponse。
+struct SearchResponse: Decodable {
+    var messages: [RelayMessage]
+}
+
+struct DeviceStatus: Decodable {
+    var pending: Int
+    var processing: Int
+    var lastHeartbeatAt: Double?
+    var wake: Bool
+    var serverTime: Double
+
+    enum CodingKeys: String, CodingKey {
+        case pending
+        case processing
+        case lastHeartbeatAt = "last_heartbeat_at"
+        case wake
+        case serverTime = "server_time"
+    }
+}
+
+struct DeviceStorage: Decodable {
+    var attachmentCount: Int
+    var totalBytes: Int
+    var oldCount: Int       // 30 天前附件
+    var oldBytes: Int
+
+    enum CodingKeys: String, CodingKey {
+        case attachmentCount = "attachment_count"
+        case totalBytes = "total_bytes"
+        case oldCount = "old_count"
+        case oldBytes = "old_bytes"
+    }
+}
+
+struct StorageCleanupResult: Decodable {
+    var deletedCount: Int
+    var freedBytes: Int
+
+    enum CodingKeys: String, CodingKey {
+        case deletedCount = "deleted_count"
+        case freedBytes = "freed_bytes"
     }
 }

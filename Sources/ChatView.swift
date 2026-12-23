@@ -23,6 +23,8 @@ struct ChatView: View {
     /// 所有 sheet 走同一个枚举 item，避免多个 .sheet 互相顶掉（iOS 15 已知坑）。
     enum ActiveSheet: Identifiable {
         case settings
+        case topics
+        case search
         case photoPicker
         case documentPicker
         case imagePreview(image: UIImage, filename: String)
@@ -31,6 +33,8 @@ struct ChatView: View {
         var id: String {
             switch self {
             case .settings: return "settings"
+            case .topics: return "topics"
+            case .search: return "search"
             case .photoPicker: return "photoPicker"
             case .documentPicker: return "documentPicker"
             case .imagePreview(_, let filename): return "imagePreview-\(filename)"
@@ -64,6 +68,9 @@ struct ChatView: View {
                 header
                 if let notice = state.notice {
                     noticeBanner(notice)
+                }
+                if state.shareInboxPendingCount > 0 {
+                    shareRetryBanner
                 }
                 messageList
                 quickActions
@@ -158,6 +165,12 @@ struct ChatView: View {
         case .settings:
             SettingsView()
                 .environmentObject(state)
+        case .topics:
+            TopicsView()
+                .environmentObject(state)
+        case .search:
+            SearchView()
+                .environmentObject(state)
         case .photoPicker:
             PhotoPickerView(
                 maxSelection: max(1, 4 - pendingAttachments.count),
@@ -200,24 +213,54 @@ struct ChatView: View {
         ZStack {
             VStack(spacing: 4) {
                 Text("Muse")
-                    .font(.system(size: 26, weight: .semibold))
+                    .font(.system(size: 24, weight: .semibold))
                     .foregroundColor(.white)
                     .lineLimit(1)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(state.connectionState.dotColor)
-                        .frame(width: 8, height: 8)
-                    Text(state.connectionState.label)
-                        .font(.footnote)
-                        .foregroundColor(.white.opacity(0.75))
-                        .lineLimit(1)
+                // 当前话题名，点按打开话题列表（新建/改名/切换/删除）。
+                Button {
+                    inputFocused = false
+                    activeSheet = .topics
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(state.connectionState.dotColor)
+                            .frame(width: 8, height: 8)
+                        Text(state.currentTopicName)
+                            .font(.footnote)
+                            .fontWeight(.semibold)
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white.opacity(0.7))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: 220)
+                    .glass(cornerRadius: 16)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .glass(cornerRadius: 14)
+                .buttonStyle(PlainButtonStyle())
+                .accessibilityLabel("当前话题 \(state.currentTopicName)，点按切换话题")
+                Text(state.connectionState.label)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.6))
+                    .lineLimit(1)
             }
 
             HStack {
+                Button {
+                    inputFocused = false
+                    activeSheet = .search
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 19))
+                        .foregroundColor(.white)
+                        .frame(width: 46, height: 46)
+                        .glassCircle()
+                }
+                .accessibilityLabel("搜索消息")
                 Spacer()
                 Button {
                     activeSheet = .settings
@@ -234,9 +277,36 @@ struct ChatView: View {
         .padding(.horizontal, 18)
         .padding(.top, 10)
         .padding(.bottom, 12)
-        // 点顶部空白处收回键盘（设置按钮照常可点）。
+        // 点顶部空白处收回键盘（话题/搜索/设置按钮照常可点）。
         .contentShape(Rectangle())
         .onTapGesture { inputFocused = false }
+    }
+
+    /// 分享内容没发出去时保留在收件箱，这里给重试入口（不丢内容）。
+    private var shareRetryBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "square.and.arrow.up")
+                .foregroundColor(.orange)
+            Text("有 \(state.shareInboxPendingCount) 条分享内容待发送")
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.9))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("重试发送") {
+                state.retryShareInbox()
+            }
+            .font(.footnote)
+            .fontWeight(.semibold)
+            .foregroundColor(.brandPink)
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .glass(cornerRadius: 16)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 
     private func noticeBanner(_ notice: String) -> some View {
@@ -284,6 +354,7 @@ struct ChatView: View {
                         }
                         MessageRow(
                             message: message,
+                            isHighlighted: state.highlightMessageId == message.id,
                             // 进度气泡后面已有任何新消息（正式回复或新一轮），
                             // 说明这段处理已结束，不再转圈。
                             progressFinished: index < state.messages.count - 1,
@@ -315,7 +386,29 @@ struct ChatView: View {
                 scrollToBottom(proxy, animated: false)
             }
             .onChange(of: state.messages) { _ in
-                scrollToBottom(proxy, animated: true)
+                // 搜索定位高亮期间不抢滚动到底部。
+                if state.highlightMessageId == nil {
+                    scrollToBottom(proxy, animated: true)
+                }
+            }
+            .onChange(of: state.currentTopicId) { _ in
+                if state.highlightMessageId == nil {
+                    scrollToBottom(proxy, animated: false)
+                }
+            }
+            .onChange(of: state.highlightMessageId) { highlightId in
+                guard let highlightId = highlightId else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        proxy.scrollTo(highlightId, anchor: .center)
+                    }
+                }
+                // 高亮几秒后自动消退，恢复正常跟随滚动。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    if state.highlightMessageId == highlightId {
+                        withAnimation { state.highlightMessageId = nil }
+                    }
+                }
             }
         }
     }
@@ -597,18 +690,36 @@ struct ChatView: View {
 struct MessageRow: View {
     @EnvironmentObject private var state: AppState
     let message: RelayMessage
+    /// 搜索跳转定位时短暂高亮这一条。
+    var isHighlighted: Bool = false
     var progressFinished: Bool = false
     var onPreviewImage: (UIImage, String) -> Void
     var onOpenFile: (URL, String) -> Void
 
     var body: some View {
-        if message.isProgress {
-            progressRow
-        } else if message.isUser {
-            userRow
-        } else {
-            assistantRow
+        Group {
+            if message.isProgress {
+                progressRow
+            } else if message.isUser {
+                userRow
+            } else {
+                assistantRow
+            }
         }
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .circular)
+                .fill(isHighlighted
+                    ? Color.brandPink.opacity(0.22)
+                    : Color.clear))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .circular)
+                .strokeBorder(
+                    isHighlighted
+                        ? Color.brandPink.opacity(0.85)
+                        : Color.clear,
+                    lineWidth: 1.5))
+        .animation(.easeInOut(duration: 0.3), value: isHighlighted)
     }
 
     private var progressRow: some View {
@@ -699,7 +810,11 @@ struct MessageRow: View {
     private func bubble(isUser: Bool) -> some View {
         let content = VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(message.attachments.enumerated()), id: \.element.id) { index, attachment in
-                if attachment.isImage || message.type == "image" {
+                if attachment.deleted == true {
+                    // VPS 上附件文件已被清理（状态页清理 30 天前附件）：
+                    // 只显示占位，绝不尝试下载。
+                    DeletedAttachmentView(filename: attachment.filename)
+                } else if attachment.isImage || message.type == "image" {
                     AttachmentImageView(
                         attachment: attachment,
                         localPath: message.localPath(at: index),
@@ -712,13 +827,30 @@ struct MessageRow: View {
                 }
             }
             if let text = bubbleText {
-                SelectableLinkText(
-                    text: text, isUser: isUser,
-                    maxWidth: SelectableLinkText.bubbleMaxWidth(isUser: isUser),
-                    onCopy: { length in
-                        state.log("longpress_copy", "len=\(length)")
-                        state.notice = "已复制，去粘贴试试"
-                    })
+                if isUser {
+                    // 用户消息保持纯文本。
+                    SelectableLinkText(
+                        text: text, isUser: true,
+                        maxWidth: SelectableLinkText.bubbleMaxWidth(isUser: true),
+                        onCopy: { length in
+                            state.log("longpress_copy", "len=\(length)")
+                            state.notice = "已复制，去粘贴试试"
+                        })
+                } else {
+                    // 助手消息走 Markdown 排版（标题/列表/代码块/表格等），
+                    // 宽度约束与长按选择复制和纯文本一致。
+                    MarkdownTextView(
+                        text: text,
+                        maxWidth: SelectableLinkText.bubbleMaxWidth(isUser: false),
+                        onCopySelection: { length in
+                            state.log("longpress_copy", "len=\(length)")
+                            state.notice = "已复制，去粘贴试试"
+                        },
+                        onCopyCode: { length in
+                            state.log("copy_code", "len=\(length)")
+                            state.notice = "已复制代码，去粘贴试试"
+                        })
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -815,6 +947,35 @@ struct MessageRow: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: message.createdDate)
+    }
+}
+
+// MARK: - 已清理附件占位（VPS 文件已删，消息保留）
+
+struct DeletedAttachmentView: View {
+    let filename: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "trash.slash")
+                .font(.system(size: 18))
+                .foregroundColor(.white.opacity(0.55))
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(Color.white.opacity(0.10)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("附件已清理")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.8))
+                    .lineLimit(1)
+                Text(filename)
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.5))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 200, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: 260, alignment: .leading)
     }
 }
 
@@ -1124,6 +1285,8 @@ struct SelectableLinkText: View {
     var uiColor: UIColor = .white
     var maxWidth: CGFloat = 260
     var onCopy: ((Int) -> Void)?
+    /// Markdown 块预构建的富文本；有它就直接用，不再按纯文本重排。
+    var prebuiltAttributed: NSAttributedString? = nil
 
     /// 气泡内文字最大宽：屏宽减列表边距、头像/留白、气泡内边距。
     /// 375pt 屏：助手约 209、用户约 255；414pt 屏相应更宽。
@@ -1140,6 +1303,9 @@ struct SelectableLinkText: View {
     }
 
     private var attributedText: NSAttributedString {
+        if let prebuiltAttributed = prebuiltAttributed {
+            return prebuiltAttributed
+        }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
         let result = NSMutableAttributedString(string: text, attributes: [
@@ -1228,14 +1394,15 @@ struct SelectableTextView: UIViewRepresentable {
             textView.invalidateIntrinsicContentSize()
         }
         // 内容没变不重设，避免把用户正在选的范围冲掉。
-        if context.coordinator.lastText != attributedText.string {
-            context.coordinator.lastText = attributedText.string
+        // 比完整富文本（不只是纯文字），Markdown 样式变化也要刷新。
+        if context.coordinator.lastAttributed != attributedText {
+            context.coordinator.lastAttributed = attributedText
             textView.attributedText = attributedText
         }
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
-        var lastText: String?
+        var lastAttributed: NSAttributedString?
 
         func textView(
             _ textView: UITextView,

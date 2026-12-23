@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MuseBridge 中继服务（契约 v2，见 ../API-CONTRACT.md）。
+"""MuseBridge 中继服务（契约 v3，见 ../API-CONTRACT.md）。
 
 Python 标准库 only：http.server.ThreadingHTTPServer + sqlite3。
 监听 127.0.0.1，端口/DB 路径/admin token 从环境变量读：
@@ -10,8 +10,14 @@ Python 标准库 only：http.server.ThreadingHTTPServer + sqlite3。
 
 v2 新增：图片/文件附件双向收发（raw body 上传、按 id 下载、消息带
 attachments 数组），以及设备可见范围收紧（GET /messages、GET /poll
-只返回 device_id 为空或等于当前设备的消息）。旧表只做 CREATE TABLE
-IF NOT EXISTS 增表迁移，现有配对与历史原样保留。
+只返回 device_id 为空或等于当前设备的消息）。v3 新增：多话题
+（topics 表、messages.topic_id、旧消息全归 id=1「主对话」）、
+GET /search 关键词搜索、GET /device/status 设备状态、附件占用统计与
+手动清理旧附件（GET/POST /device/storage[/cleanup]，消息保留、附件
+标记 deleted、下载 410）；并入 App 远程
+日志（app_logs 表、POST /logs、GET /admin/logs，原在 app/relay 副本
+部署、relay 副本缺失，合并防部署回退）。迁移只增表/增列，现有配对
+与历史原样保留。
 
 安全约定：
 - device_token / claim_secret 只存 SHA256 哈希，比较用 hmac.compare_digest；
@@ -57,6 +63,13 @@ PAIR_TTL = 600            # 配对码 10 分钟过期
 WAKE_WINDOW = 90          # heartbeat 后 90 秒内 wake=true
 PROCESSING_TTL = 15 * 60  # processing 超过 15 分钟且无 progress 心跳则回收为 delivered
 POLL_LIMIT_MAX = 30       # 长轮询上限秒
+DEFAULT_TOPIC_ID = 1      # 主对话话题 id，禁止删除
+TOPIC_NAME_LIMIT = 30     # 话题名清洗后截断到 30 字符
+TOPIC_MAX = 50            # 话题数上限（含主对话）
+SEARCH_Q_LIMIT = 100      # 搜索关键词清洗后截断到 100 字符
+SEARCH_LIMIT = 100        # 搜索结果上限条数
+STORAGE_OLD_DAYS = 30     # storage 统计里 old 指超过 30 天的附件
+CLEANUP_MIN_DAYS = 7      # 手动清理 days 下限（防误删近期附件）
 GLOBAL_RATE = (120, 60)   # 单 IP 120/分钟
 PAIR_RATE = (10, 3600)    # /pair/start 单 IP 10/小时
 
@@ -126,10 +139,17 @@ class Store:
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS topics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     client_id TEXT UNIQUE,
                     device_id INTEGER REFERENCES devices(id),
+                    topic_id INTEGER NOT NULL DEFAULT 1 REFERENCES topics(id),
                     role TEXT NOT NULL,
                     type TEXT NOT NULL DEFAULT 'text',
                     text TEXT NOT NULL,
@@ -149,7 +169,8 @@ class Store:
                     mime TEXT NOT NULL,
                     size INTEGER NOT NULL,
                     sha256 TEXT NOT NULL,
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    deleted INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_attachments_message
                     ON attachments(message_id);
@@ -171,6 +192,26 @@ class Store:
             cols = [r[1] for r in self.db.execute("PRAGMA table_info(devices)")]
             if "first_auth_at" not in cols:
                 self.db.execute("ALTER TABLE devices ADD COLUMN first_auth_at REAL")
+            # v3 旧库迁移：messages 补 topic_id（旧消息全归主对话 id=1），
+            # topics 为空时插入主对话；主对话缺失时补建（防孤儿 topic_id）。
+            mcols = [r[1] for r in self.db.execute("PRAGMA table_info(messages)")]
+            if "topic_id" not in mcols:
+                self.db.execute(
+                    "ALTER TABLE messages ADD COLUMN topic_id "
+                    "INTEGER NOT NULL DEFAULT 1")
+            now = time.time()
+            self.db.execute(
+                "INSERT OR IGNORE INTO topics(id,name,created_at,updated_at) "
+                "VALUES(1,'主对话',?,?)", (now, now))
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_messages_topic "
+                "ON messages(topic_id, id)")
+            # 附件清理标记：旧库补 deleted 列（文件已手动清理、消息保留）
+            acols = [r[1] for r in self.db.execute("PRAGMA table_info(attachments)")]
+            if "deleted" not in acols:
+                self.db.execute(
+                    "ALTER TABLE attachments ADD COLUMN deleted "
+                    "INTEGER NOT NULL DEFAULT 0")
             self.db.commit()
 
     # ---------- meta ----------
@@ -222,6 +263,8 @@ def attachment_dict(row):
         "filename": row["filename"],
         "mime": row["mime"],
         "size": row["size"],
+        # 文件已被手动清理时 true（消息与附件记录保留，下载返回 410）
+        "deleted": bool(row["deleted"]) if "deleted" in row.keys() else False,
     }
 
 
@@ -245,7 +288,8 @@ def attachments_for(message_ids):
 
 
 def msg_dict(row, attachments=None):
-    return {
+    keys = row.keys()
+    result = {
         "id": row["id"],
         "client_id": row["client_id"],
         "role": row["role"],
@@ -257,7 +301,13 @@ def msg_dict(row, attachments=None):
         "updated_at": row["updated_at"],
         # v2：无附件时为空数组；旧版 App 忽略未知字段
         "attachments": attachments if attachments is not None else [],
+        # v3：话题归属；旧库迁移后恒有值，缺列时按主对话
+        "topic_id": row["topic_id"] if "topic_id" in keys else DEFAULT_TOPIC_ID,
     }
+    if "topic_name" in keys:  # 仅 admin/pending 查询带此列
+        result["topic_name"] = row["topic_name"] or (
+            "主对话" if result["topic_id"] == DEFAULT_TOPIC_ID else "")
+    return result
 
 
 def msg_dicts(rows):
@@ -381,6 +431,7 @@ def validate_and_mount_attachments(ids, uploader, device_id, message_id):
         row = by_id.get(att_id)
         if (row is None or row["uploader"] != uploader
                 or row["message_id"] is not None
+                or ("deleted" in row.keys() and row["deleted"])
                 or (uploader == "device" and row["device_id"] != device_id)):
             raise bad("attachment_ids 里有不存在、已被使用或不属于当前上传者的附件")
     cur = STORE.db.execute(
@@ -411,8 +462,70 @@ def parse_timeout(value, default):
     return max(0.0, min(float(POLL_LIMIT_MAX), t))
 
 
+def clean_topic_name(body):
+    """话题名清洗：须为字符串，去控制字符、首尾空白，截 30 字符，非空。"""
+    name = body.get("name")
+    if not isinstance(name, str):
+        raise bad("name 须为字符串")
+    name = "".join(ch for ch in name if ord(ch) >= 32 and ord(ch) != 127)
+    name = name.strip()[:TOPIC_NAME_LIMIT].strip()
+    if not name:
+        raise bad("话题名不能为空")
+    return name
+
+
+def parse_topic_id_value(value):
+    """JSON body 里的 topic_id：缺省/null → 主对话；须为整数（bool 不算）。"""
+    if value is None:
+        return DEFAULT_TOPIC_ID
+    if type(value) is not int or value < 1:
+        raise bad("topic_id 须为正整数")
+    return value
+
+
+def topic_dict(row):
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "message_count": row["message_count"],
+        "last_message_at": row["last_message_at"],
+    }
+
+
+# 话题列表/单个话题的统一查询：message_count 与 last_message_at 只统计
+# 当前设备可见消息（与 GET /messages 可见范围一致，不泄漏他人消息量）。
+_TOPIC_SELECT = (
+    "SELECT t.id, t.name, t.created_at, t.updated_at, "
+    "COUNT(m.id) AS message_count, MAX(m.created_at) AS last_message_at "
+    "FROM topics t LEFT JOIN messages m ON m.topic_id=t.id "
+    "AND (m.device_id IS NULL OR m.device_id=?) "
+)
+
+
+def fetch_topic(device_id, topic_id):
+    """单个话题 dict（带可见消息计数），不存在返回 None。调用方须持锁。"""
+    row = STORE.db.execute(
+        _TOPIC_SELECT + "WHERE t.id=? GROUP BY t.id", (device_id, topic_id)
+    ).fetchone()
+    return topic_dict(row) if row else None
+
+
+def topic_exists(topic_id):
+    """调用方须持锁。"""
+    return STORE.db.execute(
+        "SELECT 1 FROM topics WHERE id=?", (topic_id,)).fetchone() is not None
+
+
+def touch_topic(topic_id, now):
+    """新消息刷新话题 updated_at（列表排序用）。调用方须持锁、未 commit。"""
+    STORE.db.execute(
+        "UPDATE topics SET updated_at=? WHERE id=?", (now, topic_id))
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "muse-relay/2"
+    server_version = "muse-relay/3"
     protocol_version = "HTTP/1.1"
 
     # ---- 基础 ----
@@ -563,6 +676,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.dispatch("POST")
 
+    def do_PATCH(self):
+        self.dispatch("PATCH")
+
+    def do_DELETE(self):
+        self.dispatch("DELETE")
+
     def dispatch(self, method):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
@@ -578,8 +697,6 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/messages"): lambda: self.h_get_messages(query),
             ("GET", "/poll"): lambda: self.h_poll(query),
             ("POST", "/heartbeat"): lambda: self.h_heartbeat(),
-            ("POST", "/logs"): lambda: self.h_post_log(),
-            ("GET", "/admin/logs"): lambda: self.h_admin_logs(query),
             ("GET", "/admin/state"): lambda: self.h_admin_state(),
             ("POST", "/admin/wake/ack"): lambda: self.h_admin_wake_ack(),
             ("GET", "/admin/pending"): lambda: self.h_admin_pending(query),
@@ -588,13 +705,30 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/admin/progress"): lambda: self.h_admin_progress(),
             ("POST", "/attachments"): lambda: self.h_upload_attachment(admin=False),
             ("POST", "/admin/attachments"): lambda: self.h_upload_attachment(admin=True),
+            ("GET", "/topics"): lambda: self.h_list_topics(),
+            ("POST", "/topics"): lambda: self.h_create_topic(),
+            ("GET", "/search"): lambda: self.h_search(query),
+            ("GET", "/device/status"): lambda: self.h_device_status(),
+            ("GET", "/device/storage"): lambda: self.h_device_storage(),
+            ("POST", "/device/storage/cleanup"): lambda: self.h_storage_cleanup(),
+            ("POST", "/logs"): lambda: self.h_post_log(),
+            ("GET", "/admin/logs"): lambda: self.h_admin_logs(query),
         }
         # 带 id 的下载端点：/attachments/{id}、/admin/attachments/{id}
         attach_match = re.fullmatch(r"/(admin/)?attachments/([^/]+)", path)
+        topic_match = re.fullmatch(r"/topics/([0-9]+)", path)
         try:
             if not LIMITER.allow(("global", self.client_ip()), *GLOBAL_RATE):
                 raise ApiError(429, "rate_limited", "请求过于频繁，请稍后再试")
             handler = routes.get((method, path))
+            if handler is None and topic_match is not None:
+                topic_id = int(topic_match.group(1))
+                if method == "PATCH":
+                    handler = lambda: self.h_rename_topic(topic_id)
+                elif method == "DELETE":
+                    handler = lambda: self.h_delete_topic(topic_id)
+                else:
+                    raise ApiError(405, "method_not_allowed", "方法不允许")
             if handler is None and attach_match is not None:
                 if method != "GET":
                     raise ApiError(405, "method_not_allowed", "方法不允许")
@@ -825,7 +959,7 @@ class Handler(BaseHTTPRequestHandler):
             raise
         self.send_json(200, {"attachment": {
             "id": att_id, "filename": filename, "mime": mime,
-            "size": len(data), "sha256": digest,
+            "size": len(data), "sha256": digest, "deleted": False,
         }}, note=f"attachment={att_id} size={len(data)}")
 
     def h_download_attachment(self, admin, att_id):
@@ -842,6 +976,8 @@ class Handler(BaseHTTPRequestHandler):
             ).fetchone()
         if row is None:
             raise ApiError(404, "not_found", "附件不存在")
+        if "deleted" in row.keys() and row["deleted"]:
+            raise ApiError(410, "gone", "附件文件已被清理")
         try:
             with open(os.path.join(STORE.attach_dir, att_id), "rb") as f:
                 data = f.read()
@@ -851,7 +987,8 @@ class Handler(BaseHTTPRequestHandler):
                         note=f"attachment={att_id} size={len(data)}")
 
     # ---- 端点：消息 ----
-    def _fetch_messages(self, after_id, limit, device_id, updated_since=None):
+    def _fetch_messages(self, after_id, limit, device_id, updated_since=None,
+                        topic_id=None):
         """after_id 之后、当前设备可见的消息；updated_since 非空时并入该时刻后
         状态变化过的旧消息（poll 被状态变化唤醒时，App 靠 id 合并能看到
         processing/replied）。
@@ -860,18 +997,22 @@ class Handler(BaseHTTPRequestHandler):
         或等于当前设备；别的设备的消息与定向回复一律不返回。
         """
         visible = "(device_id IS NULL OR device_id=?)"
+        # v3：topic_id 为空返回全部话题（旧 App 兼容）；带值按话题过滤。
+        # 不存在的话题自然返回空（删话题与拉取竞态时 App 不报错）。
+        topic_clause = " AND topic_id=?" if topic_id is not None else ""
+        topic_args = (topic_id,) if topic_id is not None else ()
         with STORE.lock:
             if updated_since is None:
                 rows = STORE.db.execute(
-                    f"SELECT * FROM messages WHERE {visible} AND id>? "
+                    f"SELECT * FROM messages WHERE {visible}{topic_clause} AND id>? "
                     "ORDER BY id ASC LIMIT ?",
-                    (device_id, after_id, limit),
+                    (device_id, *topic_args, after_id, limit),
                 ).fetchall()
             else:
                 rows = STORE.db.execute(
-                    f"SELECT * FROM messages WHERE {visible} "
+                    f"SELECT * FROM messages WHERE {visible}{topic_clause} "
                     "AND (id>? OR updated_at>?) ORDER BY id ASC LIMIT ?",
-                    (device_id, after_id, updated_since, limit),
+                    (device_id, *topic_args, after_id, updated_since, limit),
                 ).fetchall()
             messages = msg_dicts(rows)
         # latest_id 只推进到本批最后一条可见消息，避免 limit 截断时跳过
@@ -889,6 +1030,16 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             return {"message": msg_dict_one(existing)}
 
+    def _query_topic_id(self, query):
+        """query 里的可选 topic_id：缺省返回 None（全部话题）。"""
+        raw = query.get("topic_id")
+        if raw is None or raw == "":
+            return None
+        topic_id = parse_int(raw, None, "topic_id")
+        if topic_id is None or topic_id < 1:
+            raise bad("topic_id 须为正整数")
+        return topic_id
+
     def h_post_message(self):
         device = self.require_device()
         body = self.read_body()
@@ -903,6 +1054,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         mtype, text = parse_message_type_and_text(body)
         attachment_ids = parse_attachment_ids(body, mtype)
+        topic_id = parse_topic_id_value(body.get("topic_id"))
         now = time.time()
         with STORE.lock:
             # 并发重发时另一请求可能已建好：锁内再查一次，仍幂等优先
@@ -913,13 +1065,16 @@ class Handler(BaseHTTPRequestHandler):
                 dup = {"message": msg_dict_one(existing)}
             else:
                 dup = None
+                if not topic_exists(topic_id):
+                    raise bad("topic_id 指向的话题不存在")
                 try:
                     cur = STORE.db.execute(
-                        "INSERT INTO messages(client_id,device_id,role,type,text,status,"
-                        "in_reply_to,created_at,updated_at) VALUES(?,?,'user',?,?,"
-                        "'delivered',NULL,?,?)",
-                        (client_id, device["id"], mtype, text, now, now),
+                        "INSERT INTO messages(client_id,device_id,topic_id,role,type,"
+                        "text,status,in_reply_to,created_at,updated_at) "
+                        "VALUES(?,?,?,'user',?,?,'delivered',NULL,?,?)",
+                        (client_id, device["id"], topic_id, mtype, text, now, now),
                     )
+                    touch_topic(topic_id, now)
                     msg_id = cur.lastrowid
                     # 挂载与建消息同一事务：附件校验失败整单回滚
                     validate_and_mount_attachments(
@@ -936,8 +1091,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, dup, note=f"id={dup['message']['id']} dup")
             return
         self.send_json(200, result,
-                       note=f"id={msg_id} type={mtype} len={len(text)} "
-                            f"attachments={len(attachment_ids)}")
+                       note=f"id={msg_id} topic={topic_id} type={mtype} "
+                            f"len={len(text)} attachments={len(attachment_ids)}")
 
     def h_get_messages(self, query):
         device = self.require_device()
@@ -946,7 +1101,9 @@ class Handler(BaseHTTPRequestHandler):
             raise bad("after_id 不能为负")
         limit = parse_int(query.get("limit"), 100, "limit")
         limit = max(1, min(200, limit))
-        self.send_json(200, self._fetch_messages(after_id, limit, device["id"]))
+        topic_id = self._query_topic_id(query)
+        self.send_json(200, self._fetch_messages(
+            after_id, limit, device["id"], topic_id=topic_id))
 
     def h_poll(self, query):
         device = self.require_device()
@@ -954,6 +1111,7 @@ class Handler(BaseHTTPRequestHandler):
         if after_id < 0:
             raise bad("after_id 不能为负")
         timeout = parse_timeout(query.get("timeout"), 25)
+        topic_id = self._query_topic_id(query)
         wait_start = time.time()
         deadline = wait_start + timeout
         with STORE.cond:
@@ -964,7 +1122,7 @@ class Handler(BaseHTTPRequestHandler):
             # 变化过的旧消息（id 合并，能看到 processing/replied）。
             result = self._fetch_messages(
                 after_id, 200, device["id"],
-                updated_since=None if first else wait_start)
+                updated_since=None if first else wait_start, topic_id=topic_id)
             first = False
             if result["messages"] or time.time() >= deadline:
                 break
@@ -979,20 +1137,210 @@ class Handler(BaseHTTPRequestHandler):
             # 有可见消息或超时，不提前空返回让 App 忙轮询。
         self.send_json(200, result, note=f"poll n={len(result['messages'])}")
 
-    def h_heartbeat(self):
-        self.require_device()
-        self.read_body()  # 允许 {} 或空 body；超限/坏 JSON 照常报错
+    # ---- 端点：话题 / 搜索 / 设备状态（v3） ----
+    def h_list_topics(self):
+        device = self.require_device()
+        with STORE.lock:
+            rows = STORE.db.execute(
+                _TOPIC_SELECT
+                + "GROUP BY t.id ORDER BY (t.id=1) DESC, "
+                  "COALESCE(MAX(m.created_at), t.updated_at) DESC, t.id DESC",
+                (device["id"],),
+            ).fetchall()
+            topics = [topic_dict(r) for r in rows]
+        self.send_json(200, {"topics": topics}, note=f"topics={len(topics)}")
+
+    def h_create_topic(self):
+        device = self.require_device()
+        body = self.read_body()
+        name = clean_topic_name(body)
         now = time.time()
         with STORE.lock:
-            prev_raw = STORE.meta_get("last_heartbeat_at")
-            prev = float(prev_raw) if prev_raw else None
-            # 只有「新的一次打开」（距上次 heartbeat 超过唤醒窗口）才置 wake，
-            # App 前台周期 heartbeat 不会在 worker ack 后反复唤醒。
-            if prev is None or now - prev > WAKE_WINDOW:
-                STORE.meta_set("wake_pending", "1")
-            STORE.meta_set("last_heartbeat_at", repr(now))
-        self.send_json(200, {"ok": True, "ts": now})
+            count = STORE.db.execute(
+                "SELECT COUNT(*) AS c FROM topics").fetchone()["c"]
+            if count >= TOPIC_MAX:
+                raise bad(f"话题数已达上限 {TOPIC_MAX}，请先删除不用的话题")
+            cur = STORE.db.execute(
+                "INSERT INTO topics(name,created_at,updated_at) VALUES(?,?,?)",
+                (name, now, now))
+            topic_id = cur.lastrowid
+            STORE.db.commit()
+            topic = fetch_topic(device["id"], topic_id)
+            STORE.bump_version()
+        self.send_json(200, {"topic": topic}, note=f"topic={topic_id}")
 
+    def h_rename_topic(self, topic_id):
+        device = self.require_device()
+        body = self.read_body()
+        name = clean_topic_name(body)
+        now = time.time()
+        with STORE.lock:
+            if not topic_exists(topic_id):
+                raise ApiError(404, "not_found", "话题不存在")
+            STORE.db.execute(
+                "UPDATE topics SET name=?, updated_at=? WHERE id=?",
+                (name, now, topic_id))
+            STORE.db.commit()
+            topic = fetch_topic(device["id"], topic_id)
+            STORE.bump_version()
+        self.send_json(200, {"topic": topic}, note=f"topic={topic_id}")
+
+    def h_delete_topic(self, topic_id):
+        self.require_device()
+        self.read_body()  # 允许空 body；坏 JSON/超限照常报错
+        if topic_id == DEFAULT_TOPIC_ID:
+            raise bad("主对话不能删除")
+        with STORE.lock:
+            if not topic_exists(topic_id):
+                raise ApiError(404, "not_found", "话题不存在")
+            att_ids = [r["id"] for r in STORE.db.execute(
+                "SELECT a.id FROM attachments a JOIN messages m "
+                "ON a.message_id=m.id WHERE m.topic_id=?", (topic_id,))]
+            try:
+                if att_ids:
+                    placeholders = ",".join("?" * len(att_ids))
+                    STORE.db.execute(
+                        f"DELETE FROM attachments WHERE id IN ({placeholders})",
+                        att_ids)
+                # 解除引用后删消息（同话题 reply 引用、及任何跨话题残留引用）
+                STORE.db.execute(
+                    "UPDATE messages SET in_reply_to=NULL WHERE in_reply_to IN "
+                    "(SELECT id FROM messages WHERE topic_id=?)", (topic_id,))
+                cur = STORE.db.execute(
+                    "DELETE FROM messages WHERE topic_id=?", (topic_id,))
+                deleted = cur.rowcount
+                STORE.db.execute("DELETE FROM topics WHERE id=?", (topic_id,))
+                STORE.db.commit()
+            except Exception:
+                STORE.db.rollback()
+                raise
+            STORE.bump_version()
+        # 附件文件在 DB 提交后删；删失败只留孤儿文件，不回滚已删话题
+        for att_id in att_ids:
+            try:
+                os.unlink(os.path.join(STORE.attach_dir, att_id))
+            except OSError:
+                pass
+        self.send_json(200, {"ok": True},
+                       note=f"topic={topic_id} deleted_messages={deleted} "
+                            f"deleted_attachments={len(att_ids)}")
+
+    def h_search(self, query):
+        device = self.require_device()
+        q = query.get("q", "")
+        q = "".join(ch for ch in q if ord(ch) >= 32 and ord(ch) != 127)
+        q = q.strip()[:SEARCH_Q_LIMIT].strip()
+        if not q:
+            raise bad("q 不能为空")
+        # LIKE 通配符转义：用户输入的 %/_/\ 按字面匹配
+        pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%") \
+            .replace("_", "\\_") + "%"
+        with STORE.lock:
+            rows = STORE.db.execute(
+                "SELECT * FROM messages WHERE (device_id IS NULL OR device_id=?) "
+                "AND text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?",
+                (device["id"], pattern, SEARCH_LIMIT),
+            ).fetchall()
+            messages = msg_dicts(rows)
+        # 日志只记结果数，不记关键词正文
+        self.send_json(200, {"messages": messages},
+                       note=f"search n={len(messages)}")
+
+    def h_device_status(self):
+        device = self.require_device()
+        STORE.reclaim_stale_processing()
+        now = time.time()
+        with STORE.lock:
+            pending = STORE.db.execute(
+                "SELECT COUNT(*) AS c FROM messages WHERE role='user' "
+                "AND status='delivered' AND device_id=?", (device["id"],)
+            ).fetchone()["c"]
+            processing = STORE.db.execute(
+                "SELECT COUNT(*) AS c FROM messages WHERE role='user' "
+                "AND status='processing' AND device_id=?", (device["id"],)
+            ).fetchone()["c"]
+            hb_raw = STORE.meta_get("last_heartbeat_at")
+            wake_pending = STORE.meta_get("wake_pending", "0") == "1"
+        last_hb = float(hb_raw) if hb_raw else None
+        wake = bool(wake_pending and last_hb is not None
+                    and now - last_hb <= WAKE_WINDOW)
+        self.send_json(200, {
+            "pending": pending,
+            "processing": processing,
+            "last_heartbeat_at": last_hb,
+            "wake": wake,
+            "server_time": now,
+        })
+
+    def h_device_storage(self):
+        # VPS 附件占用（全局统计，不分设备）：只数文件还在的附件
+        # （deleted=0）；old 指创建时间超过 30 天。只读，不触发任何清理。
+        self.require_device()
+        cutoff = time.time() - STORAGE_OLD_DAYS * 86400
+        with STORE.lock:
+            row = STORE.db.execute(
+                "SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS bytes, "
+                "COALESCE(SUM(created_at<?),0) AS old_c, "
+                "COALESCE(SUM(CASE WHEN created_at<? THEN size ELSE 0 END),0) "
+                "AS old_bytes FROM attachments WHERE deleted=0",
+                (cutoff, cutoff),
+            ).fetchone()
+        self.send_json(200, {
+            "attachment_count": row["c"],
+            "total_bytes": row["bytes"],
+            "old_count": row["old_c"],
+            "old_bytes": row["old_bytes"],
+        })
+
+    def h_storage_cleanup(self):
+        # 手动清理超过 days 天的附件文件：消息与附件记录保留（标记
+        # deleted，下载 410），只删磁盘文件。挂消息附件不自动删，
+        # 清理只能由本端点触发；孤儿附件 24 小时清理规则不变。
+        self.require_device()
+        body = self.read_body()
+        days = body.get("days", STORAGE_OLD_DAYS)
+        if type(days) is not int or days < CLEANUP_MIN_DAYS or days > 3650:
+            raise bad(f"days 须为 {CLEANUP_MIN_DAYS}..3650 的整数")
+        now = time.time()
+        cutoff = now - days * 86400
+        with STORE.lock:
+            rows = STORE.db.execute(
+                "SELECT id, size, message_id FROM attachments "
+                "WHERE deleted=0 AND created_at<?", (cutoff,),
+            ).fetchall()
+            att_ids = [r["id"] for r in rows]
+            freed = sum(r["size"] for r in rows)
+            msg_ids = sorted({r["message_id"] for r in rows
+                              if r["message_id"] is not None})
+            try:
+                if att_ids:
+                    placeholders = ",".join("?" * len(att_ids))
+                    STORE.db.execute(
+                        f"UPDATE attachments SET deleted=1 "
+                        f"WHERE id IN ({placeholders})", att_ids)
+                if msg_ids:
+                    # 刷新消息 updated_at，poll 能把 deleted 标记推给 App
+                    placeholders = ",".join("?" * len(msg_ids))
+                    STORE.db.execute(
+                        f"UPDATE messages SET updated_at=? "
+                        f"WHERE id IN ({placeholders})", [now, *msg_ids])
+                STORE.db.commit()
+            except Exception:
+                STORE.db.rollback()
+                raise
+            if att_ids:
+                STORE.bump_version()
+        for att_id in att_ids:
+            try:
+                os.unlink(os.path.join(STORE.attach_dir, att_id))
+            except OSError:
+                pass  # 文件已不在也算清理完成（记录已标记）
+        self.send_json(200, {"deleted_count": len(att_ids),
+                             "freed_bytes": freed},
+                       note=f"storage_cleanup days={days} "
+                            f"deleted={len(att_ids)} freed={freed}")
+
+    # ---- 端点：App 远程日志（原 app/relay 副本功能，v3 并入） ----
     def h_post_log(self):
         device = self.require_device()
         body = self.read_body()
@@ -1035,6 +1383,20 @@ class Handler(BaseHTTPRequestHandler):
         } for r in reversed(rows)]
         self.send_json(200, {"logs": logs})
 
+    def h_heartbeat(self):
+        self.require_device()
+        self.read_body()  # 允许 {} 或空 body；超限/坏 JSON 照常报错
+        now = time.time()
+        with STORE.lock:
+            prev_raw = STORE.meta_get("last_heartbeat_at")
+            prev = float(prev_raw) if prev_raw else None
+            # 只有「新的一次打开」（距上次 heartbeat 超过唤醒窗口）才置 wake，
+            # App 前台周期 heartbeat 不会在 worker ack 后反复唤醒。
+            if prev is None or now - prev > WAKE_WINDOW:
+                STORE.meta_set("wake_pending", "1")
+            STORE.meta_set("last_heartbeat_at", repr(now))
+        self.send_json(200, {"ok": True, "ts": now})
+
     # ---- 端点：管理 ----
     def h_admin_state(self):
         self.require_admin()
@@ -1068,8 +1430,10 @@ class Handler(BaseHTTPRequestHandler):
         STORE.reclaim_stale_processing()
         with STORE.lock:
             rows = STORE.db.execute(
-                "SELECT * FROM messages WHERE role='user' AND status='delivered' "
-                "ORDER BY id ASC"
+                "SELECT messages.*, topics.name AS topic_name FROM messages "
+                "LEFT JOIN topics ON topics.id=messages.topic_id "
+                "WHERE messages.role='user' AND messages.status='delivered' "
+                "ORDER BY messages.id ASC"
             ).fetchall()
             return msg_dicts(rows)
 
@@ -1122,8 +1486,12 @@ class Handler(BaseHTTPRequestHandler):
             mtype, text = parse_message_type_and_text(body)
             attachment_ids = parse_attachment_ids(body, mtype)
         in_reply_to = body.get("in_reply_to")
-        if in_reply_to is not None and not isinstance(in_reply_to, int):
+        if in_reply_to is not None and type(in_reply_to) is not int:
             raise bad("in_reply_to 须为整数或 null")
+        # v3：主动消息可带 topic_id（缺省主对话）；回复/进度继承原消息话题，
+        # 显式 topic_id 与原话题不一致时拒绝（防回错话题）。
+        requested_topic_id = (parse_topic_id_value(body.get("topic_id"))
+                              if body.get("topic_id") is not None else None)
         now = time.time()
         with STORE.lock:
             # 定向可见：回复/进度继承原消息 device_id，只有那台设备看得到；
@@ -1131,18 +1499,28 @@ class Handler(BaseHTTPRequestHandler):
             target_device_id = None
             if in_reply_to is not None:
                 orig = STORE.db.execute(
-                    "SELECT id, device_id FROM messages WHERE id=?", (in_reply_to,)
+                    "SELECT id, device_id, topic_id FROM messages WHERE id=?",
+                    (in_reply_to,)
                 ).fetchone()
                 if orig is None:
                     raise ApiError(404, "not_found", "in_reply_to 指向的消息不存在")
                 target_device_id = orig["device_id"]
+                topic_id = orig["topic_id"]
+                if requested_topic_id is not None and requested_topic_id != topic_id:
+                    raise bad("topic_id 与原消息话题不一致，回复须留在原话题")
+            else:
+                topic_id = (requested_topic_id if requested_topic_id is not None
+                            else DEFAULT_TOPIC_ID)
+                if not topic_exists(topic_id):
+                    raise bad("topic_id 指向的话题不存在")
             try:
                 cur = STORE.db.execute(
-                    "INSERT INTO messages(client_id,device_id,role,type,text,status,"
-                    "in_reply_to,created_at,updated_at) VALUES(NULL,?,'assistant',?,"
-                    "?,'sent',?,?,?)",
-                    (target_device_id, mtype, text, in_reply_to, now, now),
+                    "INSERT INTO messages(client_id,device_id,topic_id,role,type,"
+                    "text,status,in_reply_to,created_at,updated_at) "
+                    "VALUES(NULL,?,?, 'assistant',?,?,'sent',?,?,?)",
+                    (target_device_id, topic_id, mtype, text, in_reply_to, now, now),
                 )
+                touch_topic(topic_id, now)
                 msg_id = cur.lastrowid
                 # 挂载与建消息同一事务：附件校验失败整单回滚
                 validate_and_mount_attachments(
@@ -1170,8 +1548,8 @@ class Handler(BaseHTTPRequestHandler):
             result = {"message": msg_dict_one(row)}
             STORE.bump_version()
         self.send_json(200, result,
-                       note=f"id={msg_id} type={mtype} len={len(text)} "
-                            f"attachments={len(attachment_ids)}")
+                       note=f"id={msg_id} topic={topic_id} type={mtype} "
+                            f"len={len(text)} attachments={len(attachment_ids)}")
 
     def h_admin_reply(self):
         self.require_admin()
