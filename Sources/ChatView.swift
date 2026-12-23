@@ -226,8 +226,7 @@ struct ChatView: View {
                             .fill(state.connectionState.dotColor)
                             .frame(width: 8, height: 8)
                         Text(state.currentTopicName)
-                            .font(.footnote)
-                            .fontWeight(.semibold)
+                            .font(.footnote.weight(.semibold))
                             .foregroundColor(.white)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -295,8 +294,7 @@ struct ChatView: View {
             Button("重试发送") {
                 state.retryShareInbox()
             }
-            .font(.footnote)
-            .fontWeight(.semibold)
+            .font(.footnote.weight(.semibold))
             .foregroundColor(.brandPink)
             .frame(minHeight: 32)
             .contentShape(Rectangle())

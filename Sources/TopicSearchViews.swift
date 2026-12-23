@@ -420,8 +420,7 @@ struct SearchView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Text(state.topicName(for: message.topicId))
-                        .font(.caption)
-                        .fontWeight(.semibold)
+                        .font(.caption.weight(.semibold))
                         .foregroundColor(.brandPink)
                         .lineLimit(1)
                     Text(message.isUser ? "我" : "Muse")
