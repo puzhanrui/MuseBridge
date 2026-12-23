@@ -21,15 +21,26 @@ struct MyQuestion: Identifiable {
         return "［空消息］"
     }
 
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter
+    }()
+
     var timeText: String {
         let date = message.createdDate
-        let time = DateFormatter()
-        time.dateFormat = "HH:mm"
-        if Calendar.current.isDateInToday(date) { return "今天 \(time.string(from: date))" }
-        if Calendar.current.isDateInYesterday(date) { return "昨天 \(time.string(from: date))" }
-        let day = DateFormatter()
-        day.dateFormat = "M月d日 HH:mm"
-        return day.string(from: date)
+        if Calendar.current.isDateInToday(date) {
+            return "今天 \(Self.timeFormatter.string(from: date))"
+        }
+        if Calendar.current.isDateInYesterday(date) {
+            return "昨天 \(Self.timeFormatter.string(from: date))"
+        }
+        return Self.dayFormatter.string(from: date)
     }
 }
 
@@ -332,10 +343,12 @@ struct MyQuestionsDrawer: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .glass(cornerRadius: 16)
+            // 抽屉卡片数量多，用便宜版毛玻璃，翻动抽屉不掉帧；
+            // 当前卡片只留一圈淡淡的粉边，不再是扎眼的红框。
+            .cheapGlass(cornerRadius: 16)
             .overlay(
                 RoundedRectangle(cornerRadius: 16)
-                    .stroke(Color.brandPink.opacity(isCurrent ? 0.85 : 0), lineWidth: 1.5)
+                    .strokeBorder(Color.brandPink.opacity(isCurrent ? 0.45 : 0), lineWidth: 1)
             )
             .contentShape(Rectangle())
         }

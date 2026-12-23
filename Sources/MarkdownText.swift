@@ -286,7 +286,19 @@ enum MarkdownBlock {
 }
 
 enum MarkdownParser {
+    /// 解析结果缓存：同一条消息重绘时不再反复解析整段 Markdown
+    /// （滚动翻动卡顿的一部分）。只在主线程的视图 body 里调用。
+    private static var parseCache: [String: [MarkdownBlock]] = [:]
+
     static func parse(_ text: String) -> [MarkdownBlock] {
+        if let cached = parseCache[text] { return cached }
+        let blocks = parseUncached(text)
+        if parseCache.count > 200 { parseCache.removeAll() }
+        parseCache[text] = blocks
+        return blocks
+    }
+
+    private static func parseUncached(_ text: String) -> [MarkdownBlock] {
         let lines = text.components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []

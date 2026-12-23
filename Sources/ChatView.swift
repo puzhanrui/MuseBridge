@@ -22,7 +22,12 @@ struct ChatView: View {
     // 「我的提问」右侧定位（v1.0.16）：圆点轨滑动预览、抽屉开关、当前可见消息。
     @State private var showQuestionDrawer = false
     @State private var scrubbingQuestionId: Int?
-    @State private var visibleMessageIds: Set<Int> = []
+    /// 当前所在提问（圆点轨高亮）。只在跨过提问边界时才赋值刷新界面。
+    @State private var currentQuestionIdState: Int?
+    /// 可见消息集合放在引用盒子里：滚动时每条消息出现/消失都改它，
+    /// 若放 @State 会让整个聊天页每滑一条就重绘一遍，就是翻动卡顿的主因
+    /// （v1.0.17 真机反馈）。盒子本身不触发刷新，只有当前提问变了才刷新。
+    private let visibleBox = VisibleMessageBox()
 
     /// 当前话题里 dong 提过的问题（只算 dong 的消息），按时间从上到下。
     private var myQuestions: [MyQuestion] {
@@ -30,21 +35,31 @@ struct ChatView: View {
     }
 
     /// 当前屏幕所在问题：可见消息中最靠下那条之前（含它）的最后一个提问。
-    private var currentQuestionId: Int? {
-        let questions = myQuestions
-        guard !questions.isEmpty else { return nil }
-        let indexById = Dictionary(uniqueKeysWithValues: state.messages.enumerated().map { ($0.element.id, $0.offset) })
-        let maxVisibleIndex = visibleMessageIds.compactMap { indexById[$0] }.max()
-        guard let maxVisibleIndex = maxVisibleIndex else { return questions.last?.id }
-        var current = questions.first?.id
-        for question in questions {
-            if let index = indexById[question.id], index <= maxVisibleIndex {
-                current = question.id
-            } else {
-                break
-            }
+    /// 单趟扫描，不建字典；只在消息出现/消失时算，算完仅当结果变化才刷新界面。
+    private func refreshCurrentQuestion() {
+        var maxVisibleIndex = -1
+        var current: Int?
+        var lastQuestion: Int?
+        for (index, message) in state.messages.enumerated() {
+            if visibleBox.ids.contains(message.id) { maxVisibleIndex = index }
+            if message.isUser { lastQuestion = message.id }
+            if message.isUser && index <= maxVisibleIndex { current = message.id }
         }
-        return current
+        // 上面一趟里提问可能在可见区上方还没被 maxVisibleIndex 覆盖到，
+        // 再补一趟确认（消息量不大，比整页重绘便宜得多）。
+        if maxVisibleIndex >= 0 {
+            current = nil
+            for (index, message) in state.messages.enumerated() {
+                if index > maxVisibleIndex { break }
+                if message.isUser { current = message.id }
+            }
+            if current == nil { current = lastQuestion }
+        } else {
+            current = lastQuestion
+        }
+        if currentQuestionIdState != current {
+            currentQuestionIdState = current
+        }
     }
 
     /// 定位到某个提问：复用搜索定位的高亮滚动（高亮几秒自动消退）。
@@ -121,7 +136,7 @@ struct ChatView: View {
             if showQuestionDrawer {
                 MyQuestionsDrawer(
                     questions: myQuestions,
-                    currentId: currentQuestionId,
+                    currentId: currentQuestionIdState,
                     topicName: state.currentTopicName,
                     onClose: {
                         withAnimation(.easeOut(duration: 0.22)) { showQuestionDrawer = false }
@@ -417,11 +432,19 @@ struct ChatView: View {
                             onOpenFile: { url, filename in
                                 activeSheet = .quickLook(url: url, filename: filename)
                             })
+                            .equatable()
                             .id(message.id)
                             .frame(maxWidth: .infinity)
                             // 跟踪当前可见消息，供圆点轨高亮「当前所在问题」。
-                            .onAppear { visibleMessageIds.insert(message.id) }
-                            .onDisappear { visibleMessageIds.remove(message.id) }
+                            // 只改引用盒子，不触发整页重绘（翻动流畅的关键）。
+                            .onAppear {
+                                visibleBox.ids.insert(message.id)
+                                refreshCurrentQuestion()
+                            }
+                            .onDisappear {
+                                visibleBox.ids.remove(message.id)
+                                refreshCurrentQuestion()
+                            }
                     }
                     Color.clear
                         .frame(height: 1)
@@ -439,23 +462,24 @@ struct ChatView: View {
             .overlay(
                 Group {
                     if true {
+                        let questions = myQuestions
                         HStack(spacing: 6) {
                             if let scrubbingId = scrubbingQuestionId,
-                               let index = myQuestions.firstIndex(where: { $0.id == scrubbingId }) {
+                               let index = questions.firstIndex(where: { $0.id == scrubbingId }) {
                                 QuestionPreviewCard(
-                                    question: myQuestions[index],
+                                    question: questions[index],
                                     index: index,
-                                    total: myQuestions.count)
+                                    total: questions.count)
                             }
                             QuestionRailView(
-                                questions: myQuestions,
-                                currentId: currentQuestionId,
+                                questions: questions,
+                                currentId: currentQuestionIdState,
                                 scrubbingId: $scrubbingQuestionId,
                                 onLocate: { question in
                                     locateQuestion(question, source: "rail")
                                 },
                                 onOpenDrawer: {
-                                    state.log("question_drawer_open", "topic=\(state.currentTopicId) count=\(myQuestions.count)")
+                                    state.log("question_drawer_open", "topic=\(state.currentTopicId) count=\(questions.count)")
                                     inputFocused = false
                                     withAnimation(.easeOut(duration: 0.22)) {
                                         showQuestionDrawer = true
@@ -485,7 +509,8 @@ struct ChatView: View {
             }
             .onChange(of: state.currentTopicId) { _ in
                 // 切话题：圆点轨/抽屉随话题刷新，旧话题的可见状态清掉。
-                visibleMessageIds = []
+                visibleBox.ids = []
+                currentQuestionIdState = nil
                 scrubbingQuestionId = nil
                 showQuestionDrawer = false
                 if state.highlightMessageId == nil {
@@ -494,15 +519,17 @@ struct ChatView: View {
             }
             .onChange(of: state.highlightMessageId) { highlightId in
                 guard let highlightId = highlightId else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    withAnimation(.easeInOut(duration: 0.35)) {
-                        proxy.scrollTo(highlightId, anchor: .center)
-                    }
+                // 直接跳到位，不做长距离滚动动画：LazyVStack 里动画滚过
+                // 很多条消息会逐条建视图，翻动定位时一卡一卡（v1.0.17 反馈）。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    proxy.scrollTo(highlightId, anchor: .center)
                 }
-                // 高亮几秒后自动消退，恢复正常跟随滚动。
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                // 定位标记停留 6 秒再慢慢淡掉，恢复正常跟随滚动。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
                     if state.highlightMessageId == highlightId {
-                        withAnimation { state.highlightMessageId = nil }
+                        withAnimation(.easeOut(duration: 0.8)) {
+                            state.highlightMessageId = nil
+                        }
                     }
                 }
             }
@@ -783,7 +810,12 @@ struct ChatView: View {
 
 // MARK: - 单条消息
 
-struct MessageRow: View {
+/// 可见消息集合的引用盒子（不触发 SwiftUI 刷新，见 ChatView 说明）。
+final class VisibleMessageBox {
+    var ids: Set<Int> = []
+}
+
+struct MessageRow: View, Equatable {
     @EnvironmentObject private var state: AppState
     let message: RelayMessage
     /// 搜索跳转定位时短暂高亮这一条。
@@ -791,6 +823,14 @@ struct MessageRow: View {
     var progressFinished: Bool = false
     var onPreviewImage: (UIImage, String) -> Void
     var onOpenFile: (URL, String) -> Void
+
+    /// 内容没变的行不重绘：滚动/定位时只有真正变化的行更新，
+    /// Markdown 解析和文字量测不用反复跑（翻动流畅）。
+    static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
+        lhs.message == rhs.message
+            && lhs.isHighlighted == rhs.isHighlighted
+            && lhs.progressFinished == rhs.progressFinished
+    }
 
     var body: some View {
         Group {
@@ -803,19 +843,14 @@ struct MessageRow: View {
             }
         }
         .padding(.vertical, 4)
+        // 定位标记只用一层柔和的粉橙底色，不再画红框
+        // （v1.0.17 真机反馈：红框像报错、过一下就消失）。
         .background(
             RoundedRectangle(cornerRadius: 18, style: .circular)
                 .fill(isHighlighted
-                    ? Color.brandPink.opacity(0.22)
+                    ? Color.brandPink.opacity(0.16)
                     : Color.clear))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .circular)
-                .strokeBorder(
-                    isHighlighted
-                        ? Color.brandPink.opacity(0.85)
-                        : Color.clear,
-                    lineWidth: 1.5))
-        .animation(.easeInOut(duration: 0.3), value: isHighlighted)
+        .animation(.easeInOut(duration: 0.45), value: isHighlighted)
     }
 
     private var progressRow: some View {
@@ -846,7 +881,7 @@ struct MessageRow: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-        .glass(cornerRadius: 16)
+        .cheapGlass(cornerRadius: 16)
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
@@ -876,7 +911,7 @@ struct MessageRow: View {
                 .font(.system(size: 16))
                 .foregroundColor(.brandPink)
                 .frame(width: 36, height: 36)
-                .glassCircle()
+                .cheapGlassCircle()
 
             VStack(alignment: .leading, spacing: 4) {
                 bubble(isUser: false)
@@ -967,8 +1002,10 @@ struct MessageRow: View {
                     }
                 }
         } else {
+            // 助手气泡是滚动列表里数量最多的毛玻璃，逐个实时模糊在
+            // XS Max 上翻动会掉帧；改半透明底+细亮边，观感接近、便宜得多。
             content
-                .glass(cornerRadius: 22)
+                .cheapGlass(cornerRadius: 22)
         }
     }
 

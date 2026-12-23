@@ -64,7 +64,8 @@ struct GlowBackground: View {
                 startRadius: 0,
                 endRadius: size / 2))
             .frame(width: size, height: size)
-            .blur(radius: 40)
+            // 不再额外 .blur：径向渐变本身已经柔和，大半径模糊是
+            // 离屏渲染大户，去掉后观感几乎不变、滚动更顺。
     }
 }
 
@@ -120,6 +121,31 @@ struct GlassCircleModifier: ViewModifier {
     }
 }
 
+/// 便宜版毛玻璃：半透明底 + 细亮边，不做实时背景模糊。
+/// 用在滚动列表里数量多的元素（消息气泡、头像、进度行、抽屉卡片）；
+/// 顶部/输入栏等固定元素仍用真毛玻璃 glass。
+struct CheapGlassModifier: ViewModifier {
+    var cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                GlassShape(cornerRadius: cornerRadius)
+                    .fill(Color.white.opacity(0.09)))
+            .overlay(
+                GlassShape(cornerRadius: cornerRadius)
+                    .strokeBorder(Theme.glassStroke, lineWidth: 1))
+    }
+}
+
+struct CheapGlassCircleModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(Circle().fill(Color.white.opacity(0.09)))
+            .overlay(Circle().strokeBorder(Theme.glassStroke, lineWidth: 1))
+    }
+}
+
 extension View {
     func glass(cornerRadius: CGFloat = 20) -> some View {
         modifier(GlassModifier(cornerRadius: cornerRadius))
@@ -127,5 +153,13 @@ extension View {
 
     func glassCircle() -> some View {
         modifier(GlassCircleModifier())
+    }
+
+    func cheapGlass(cornerRadius: CGFloat = 20) -> some View {
+        modifier(CheapGlassModifier(cornerRadius: cornerRadius))
+    }
+
+    func cheapGlassCircle() -> some View {
+        modifier(CheapGlassCircleModifier())
     }
 }
