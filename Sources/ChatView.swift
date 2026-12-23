@@ -16,6 +16,9 @@ struct ChatView: View {
     @State private var inputFocused = false
     /// 顶部提示（如「已复制」）自动关闭的计时任务；新提示进来先取消旧的重新计时。
     @State private var noticeDismissWork: DispatchWorkItem?
+    @StateObject private var voice = VoiceInputController()
+    /// 录音开始前输入框已有的文字，识别结果接在它后面。
+    @State private var voiceBaseDraft = ""
 
     /// 所有 sheet 走同一个枚举 item，避免多个 .sheet 互相顶掉（iOS 15 已知坑）。
     enum ActiveSheet: Identifiable {
@@ -63,13 +66,15 @@ struct ChatView: View {
                     noticeBanner(notice)
                 }
                 messageList
+                quickActions
                 inputBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
+        // 不要在根容器 .clipped()：它会把已铺满全屏的光晕背景裁回安全区，
+        // 状态栏与底部横条区露出窗口黑底，就是上下黑边（v1.0.12 真机反馈）。
+        .background(Color.pageBase.ignoresSafeArea())
         .sheet(item: $activeSheet) { sheet in
             sheetContent(sheet)
         }
@@ -85,6 +90,66 @@ struct ChatView: View {
             noticeDismissWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
         }
+        .onAppear {
+            voice.onEvent = { event in
+                state.log(event)
+                if event != "voice_start" {
+                    state.resumeKeepAliveAfterVoice()
+                }
+            }
+        }
+        .onChange(of: voice.transcript) { transcript in
+            guard voice.isRecording || !transcript.isEmpty else { return }
+            let base = voiceBaseDraft
+            if base.isEmpty {
+                draft = transcript
+            } else if transcript.isEmpty {
+                draft = base
+            } else {
+                draft = base + transcript
+            }
+        }
+        .onChange(of: voice.errorMessage) { message in
+            if let message = message {
+                state.notice = message
+                voice.errorMessage = nil
+            }
+        }
+    }
+
+    // MARK: - 快捷入口
+
+    /// 输入框上方一排快捷按钮：点按即发送预设文字，走正常发送链路。
+    private var quickActions: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                quickButton("CatFlix 最新版", text: "CatFlix 最新版好了吗？把下载链接发我。")
+                quickButton("查日志", text: "查一下 CatFlix 今天的远程日志，有没有真报错？")
+                quickButton("待验清单", text: "真机待验清单还剩哪些没验？")
+                quickButton("报告进度", text: "报告进度")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
+    }
+
+    private func quickButton(_ title: String, text: String) -> some View {
+        Button {
+            if voice.isRecording { voice.stop() }
+            state.log("quick_action", title)
+            state.send(text: text)
+        } label: {
+            Text(title)
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.9))
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .glass(cornerRadius: 16)
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 
     @ViewBuilder
@@ -317,6 +382,19 @@ struct ChatView: View {
 
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if voice.isRecording {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 10, height: 10)
+                    Text("正在听…说完点麦克风停止，文字可改好再发")
+                        .font(.footnote)
+                        .foregroundColor(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .padding(.horizontal, 6)
+            }
             if !pendingAttachments.isEmpty {
                 pendingAttachmentsPreview
             }
@@ -336,6 +414,23 @@ struct ChatView: View {
                         .background(Circle().fill(Color.white.opacity(0.10)))
                         .overlay(Circle().strokeBorder(Theme.glassStroke, lineWidth: 1))
                 }
+
+                Button {
+                    toggleVoice()
+                } label: {
+                    Image(systemName: voice.isRecording ? "stop.circle.fill" : "mic.fill")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(voice.isRecording ? .red : .white)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(
+                            voice.isRecording
+                                ? Color.red.opacity(0.18)
+                                : Color.white.opacity(0.10)))
+                        .overlay(Circle().strokeBorder(
+                            voice.isRecording ? Color.red.opacity(0.7) : Theme.glassStroke,
+                            lineWidth: 1))
+                }
+                .accessibilityLabel(voice.isRecording ? "停止语音输入" : "语音输入")
 
                 // 多行输入：到边自动换行、框随行数长高（上限约 5 行后框内滚动），
                 // 不再像单行 TextField 那样一直往右走不换行。
@@ -463,8 +558,20 @@ struct ChatView: View {
         }
     }
 
+    private func toggleVoice() {
+        if voice.isRecording {
+            voice.stop()
+            inputFocused = true
+        } else {
+            voiceBaseDraft = draft
+            inputFocused = false
+            voice.start()
+        }
+    }
+
     private func sendDraft() {
         guard canSend else { return }
+        if voice.isRecording { voice.stop() }
         if !pendingAttachments.isEmpty {
             // 校验没过（太大等）时保留已选附件和说明，不让用户重选。
             let queued = state.sendAttachments(

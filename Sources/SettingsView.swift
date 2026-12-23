@@ -22,6 +22,7 @@ struct SettingsView: View {
                 ScrollView {
 
                     VStack(spacing: 18) {
+                        reminderCard
                         relayCard
                         pairingCard
                         aboutCard
@@ -36,6 +37,7 @@ struct SettingsView: View {
                         to: nil, from: nil, for: nil)
                 })
             }
+            .background(Color.pageBase.ignoresSafeArea())
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -62,6 +64,29 @@ struct SettingsView: View {
                 },
                 secondaryButton: .cancel(Text("取消")))
         }
+    }
+
+    private var reminderCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("后台提醒")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { state.backgroundReminderEnabled },
+                    set: { state.setBackgroundReminder($0) }))
+                    .labelsHidden()
+                    .tint(.brandPink)
+            }
+            Text("打开后 App 切到后台也保持连接，Muse 发来新消息会弹通知，点通知回到 App。会费一点电，不用时可以关掉。")
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glass(cornerRadius: 22)
     }
 
     private var relayCard: some View {
@@ -136,7 +161,7 @@ struct SettingsView: View {
             Text("Muse（MuseBridge）版本 \(versionText)")
                 .font(.subheadline)
                 .foregroundColor(.white.opacity(0.8))
-            Text("经自建中继和 Muse 对话。没有真推送：打开 App 时拉取新消息，Muse 处理中会发进度条。确认卡等审批仍需回网页处理。")
+            Text("经自建中继和 Muse 对话。后台提醒打开后切后台也能收到通知；确认卡等审批仍需回网页处理。")
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.55))
                 .fixedSize(horizontal: false, vertical: true)

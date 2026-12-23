@@ -31,6 +31,8 @@ final class AppState: ObservableObject {
     @Published private(set) var connectionState: ConnectionState = .disconnected
     @Published private(set) var relayBaseURL: String
     @Published var notice: String?
+    /// 后台提醒开关（静音保活 + 本地通知），默认关，持久化，冷启动恢复。
+    @Published private(set) var backgroundReminderEnabled: Bool
 
     private var deviceToken: String?
     private var pollTask: Task<Void, Never>?
@@ -42,6 +44,7 @@ final class AppState: ObservableObject {
     private var imageDataCache: [String: Data] = [:]
 
     private static let relayURLKey = "relayBaseURL"
+    private static let backgroundReminderKey = "backgroundReminderEnabled"
     private static let cacheKey = "cachedMessagesV1"
     private static let maxCachedMessages = 200
     static let maxAttachmentBytes = 20 * 1024 * 1024   // 中继上限 20MB
@@ -49,6 +52,8 @@ final class AppState: ObservableObject {
     init() {
         let savedURL = UserDefaults.standard.string(forKey: AppState.relayURLKey)
         relayBaseURL = savedURL ?? RelayClient.defaultBaseURL
+        backgroundReminderEnabled = UserDefaults.standard.bool(
+            forKey: AppState.backgroundReminderKey)
         deviceToken = KeychainStore.loadToken()
         isPaired = deviceToken != nil
         messages = AppState.loadCache()
@@ -62,8 +67,11 @@ final class AppState: ObservableObject {
         guard let token = deviceToken else { return }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        let bounds = UIScreen.main.bounds
+        let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first?.safeAreaInsets ?? .zero
         let detail = "v\(version)+\(build) iOS \(UIDevice.current.systemVersion) "
-            + "屏宽\(Int(UIScreen.main.bounds.width))pt \(message)"
+            + "屏\(Int(bounds.width))x\(Int(bounds.height))pt "
+            + "安全区上\(Int(insets.top))下\(Int(insets.bottom)) \(message)"
         Task { try? await client.sendLog(
             token: token, level: level, event: event, message: detail) }
     }
@@ -73,8 +81,14 @@ final class AppState: ObservableObject {
     func bootstrap() async {
         guard !didBootstrap else { return }
         didBootstrap = true
+        BackgroundReminder.shared.onEvent = { [weak self] event in
+            self?.log(event)
+        }
         guard isPaired else { return }
-        log("app_launch")
+        log("app_launch", "后台提醒=\(backgroundReminderEnabled ? "开" : "关")")
+        if backgroundReminderEnabled {
+            BackgroundReminder.shared.startKeepAlive()
+        }
         await startChatSession()
     }
 
@@ -84,15 +98,59 @@ final class AppState: ObservableObject {
     }
 
     func handleBackground() {
+        if backgroundReminderEnabled, isPaired {
+            // 后台提醒开着：保活 + 长轮询继续跑，新消息弹本地通知。
+            BackgroundReminder.shared.startKeepAlive()
+            log("background_keepalive")
+            return
+        }
         pollGeneration += 1
         pollTask?.cancel()
         pollTask = nil
         if isPaired { connectionState = .disconnected }
     }
 
+    /// 设置页开关：开启先要通知权限，拒了就保持关并说明；
+    /// 开启立即启动保活，关闭立即停保活（前台长轮询照常）。
+    func setBackgroundReminder(_ enabled: Bool) {
+        guard enabled != backgroundReminderEnabled else { return }
+        if enabled {
+            BackgroundReminder.shared.requestNotificationAuthorization { [weak self] granted in
+                guard let self = self else { return }
+                guard granted else {
+                    self.notice = "通知权限没开，后台提醒开不了。去「设置 → Muse → 通知」允许后再开。"
+                    self.log("background_reminder_denied", level: "error")
+                    return
+                }
+                self.backgroundReminderEnabled = true
+                UserDefaults.standard.set(true, forKey: AppState.backgroundReminderKey)
+                BackgroundReminder.shared.startKeepAlive()
+                self.log("background_reminder_on")
+            }
+        } else {
+            backgroundReminderEnabled = false
+            UserDefaults.standard.set(false, forKey: AppState.backgroundReminderKey)
+            BackgroundReminder.shared.stopKeepAlive()
+            log("background_reminder_off")
+            // 若此刻在后台且轮询还挂着，下次回前台会照常重连；前台不受影响。
+        }
+    }
+
+    /// 语音录音结束会关音频会话；保活还开着就恢复静音循环。
+    func resumeKeepAliveAfterVoice() {
+        BackgroundReminder.shared.resumeKeepAliveIfNeeded(
+            enabled: backgroundReminderEnabled && isPaired)
+    }
+
     /// 打开 App / 回前台 / 配对成功后：心跳 + 拉历史 + 开始长轮询。
     private func startChatSession() async {
         guard let token = deviceToken else { return }
+        if pollTask != nil {
+            // 后台保活期间轮询一直在跑，回前台只补心跳，不重复拉历史。
+            Task { try? await client.heartbeat(token: token) }
+            connectionState = .connected
+            return
+        }
         connectionState = .connecting
         Task { try? await client.heartbeat(token: token) }
         await loadHistory()
@@ -106,10 +164,14 @@ final class AppState: ObservableObject {
         deviceToken = token
         isPaired = true
         notice = nil
+        if backgroundReminderEnabled {
+            BackgroundReminder.shared.startKeepAlive()
+        }
         Task { await startChatSession() }
     }
 
     func unbind() {
+        BackgroundReminder.shared.stopKeepAlive()
         pollGeneration += 1
         pollTask?.cancel()
         pollTask = nil
@@ -189,7 +251,7 @@ final class AppState: ObservableObject {
                 let result = try await client.poll(token: token, afterId: latestServerId, timeout: 25)
                 if Task.isCancelled { break }
                 if !result.messages.isEmpty {
-                    merge(result.messages)
+                    merge(result.messages, notifyNewAssistant: true)
                 }
                 connectionState = .connected
                 backoffSeconds = 2
@@ -478,8 +540,11 @@ final class AppState: ObservableObject {
     // MARK: - 合并与缓存
 
     /// 按服务端 id 合并；乐观消息按 client_id 被服务端版本替换，去重。
-    private func merge(_ incoming: [RelayMessage]) {
+    private func merge(_ incoming: [RelayMessage], notifyNewAssistant: Bool = false) {
         guard !incoming.isEmpty else { return }
+        if notifyNewAssistant {
+            notifyIfBackgrounded(incoming)
+        }
         var byId: [Int: RelayMessage] = [:]
         for message in messages where !message.isLocalOnly {
             byId[message.id] = message
@@ -499,6 +564,28 @@ final class AppState: ObservableObject {
         locals.sort { $0.createdAt < $1.createdAt }
         messages = serverMessages + locals
         saveCache(serverMessages)
+    }
+
+    /// 后台提醒开着且 App 不在前台时，新到的 Muse 消息弹本地通知。
+    /// 只认以前没见过的服务端 id，历史补拉/状态同步不弹。
+    private func notifyIfBackgrounded(_ incoming: [RelayMessage]) {
+        guard backgroundReminderEnabled,
+              UIApplication.shared.applicationState != .active else { return }
+        let knownIds = Set(messages.filter { !$0.isLocalOnly }.map { $0.id })
+        let fresh = incoming.filter {
+            !$0.isUser && !$0.isProgress && !$0.isLocalOnly && !knownIds.contains($0.id)
+        }
+        for message in fresh.prefix(3) {
+            let summary: String
+            if !message.text.isEmpty {
+                summary = String(message.text.prefix(80))
+            } else if message.hasAttachments {
+                summary = message.type == "image" ? "发来一张图片" : "发来一个文件"
+            } else {
+                summary = "有新消息"
+            }
+            BackgroundReminder.shared.notify(messageId: message.id, summary: summary)
+        }
     }
 
     private func sortMessages() {

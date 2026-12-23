@@ -84,10 +84,11 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="TrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。支持文字、图片和文件双向收发（附件上限 20MB），点输入栏左侧 ＋ 选择照片或文件发送；收到的图片可点按全屏查看，文件可点按预览。安装：下载 MuseBridge-v$VERSION.ipa，用巨魔打开安装即可，覆盖安装保留配对和数据。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。"
+          NOTES="本版更新（v1.0.13）：1）修上下黑边，背景光晕铺满全屏（含状态栏与底部横条区）；2）语音输入，点输入栏麦克风说话转文字填进输入框，可改好再发；3）后台提醒，设置里打开后切后台也能收到 Muse 新消息通知（默认关，会费一点电）；4）快捷入口，输入框上方点一下发 CatFlix 最新版/查日志/待验清单/报告进度。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。支持文字、图片和文件双向收发（附件上限 20MB）。安装：下载 MuseBridge-v$VERSION.ipa，用巨魔打开安装即可，覆盖安装保留配对和数据。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # 同版本重跑：替换附件，不重复建 Release。
+            # 同版本重跑：替换附件并更新说明，不重复建 Release。
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber
+            gh release edit "$TAG" --notes "$NOTES"
           else
             gh release create "$TAG" "build/MuseBridge-v$VERSION.ipa" \
               --title "MuseBridge $TAG" \

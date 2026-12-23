@@ -136,6 +136,7 @@ struct PairingView: View {
             })
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.pageBase.ignoresSafeArea())
         .onAppear {
             if relayDraft.isEmpty {
                 relayDraft = state.relayBaseURL

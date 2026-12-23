@@ -28,6 +28,18 @@ struct GlowBackground: View {
         // 用 overlay 挂在底色上，overlay 不影响底色的尺寸，底色只占满屏幕。
         Color.pageBase
             .overlay(
+                // 上下边缘的光晕洗色：状态栏与底部横条区也有颜色，
+                // 不再是一条纯黑边（v1.0.12 真机反馈上下黑边）。
+                LinearGradient(
+                    gradient: Gradient(stops: [
+                        .init(color: Color.glowViolet.opacity(0.35), location: 0),
+                        .init(color: Color.clear, location: 0.28),
+                        .init(color: Color.clear, location: 0.72),
+                        .init(color: Color.brandPink.opacity(0.30), location: 1),
+                    ]),
+                    startPoint: .top,
+                    endPoint: .bottom))
+            .overlay(
                 ZStack {
                     glow(color: Color.brandOrange, size: 420)
                         .offset(x: 170, y: -330)
