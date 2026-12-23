@@ -17,12 +17,19 @@ struct StatusView: View {
     @State private var isRefreshing = false
     @State private var autoRefresh = true
     @State private var lastRefreshedAt: Date?
-    @State private var showCleanupConfirm = false
+    @State private var cleanupConfirm: CleanupConfirm?
     @State private var isCleaning = false
     @State private var cleanupMessage: String?
 
     private let refreshTimer = Timer.publish(every: 15, on: .main, in: .common)
         .autoconnect()
+
+    /// 清理确认框种类：30 天前 / 全部（主动清理）。
+    enum CleanupConfirm: Identifiable {
+        case old
+        case all
+        var id: String { self == .old ? "old" : "all" }
+    }
 
     enum ProbeResult<Value> {
         case loading
@@ -77,12 +84,13 @@ struct StatusView: View {
                 Task { await refresh() }
             }
         }
-        .alert(isPresented: $showCleanupConfirm) {
+        .alert(item: $cleanupConfirm) { kind in
             Alert(
-                title: Text("清理 30 天前附件？"),
-                message: Text(cleanupConfirmText),
+                title: Text(kind == .old
+                    ? "清理 30 天前附件？" : "主动清理全部附件？"),
+                message: Text(cleanupConfirmText(kind)),
                 primaryButton: .destructive(Text("清理")) {
-                    runCleanup()
+                    runCleanup(kind)
                 },
                 secondaryButton: .cancel(Text("取消")))
         }
@@ -155,7 +163,7 @@ struct StatusView: View {
                 }
                 if storage.oldCount > 0 {
                     Button(isCleaning ? "清理中…" : "清理 30 天前附件") {
-                        showCleanupConfirm = true
+                        cleanupConfirm = .old
                     }
                     .font(.headline)
                     .foregroundColor(.white)
@@ -164,11 +172,23 @@ struct StatusView: View {
                     .background(Capsule().fill(Theme.brandGradient))
                     .disabled(isCleaning)
                 } else {
-                    Text("没有 30 天前的附件，无需清理。")
+                    Text("没有 30 天前的附件。")
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.55))
                 }
-                Text("经常发图片/文件会占 VPS 空间。清理只删 VPS 上的旧附件文件，消息文字保留，被清理的附件在聊天里显示「附件已清理」。")
+                if storage.attachmentCount > 0 {
+                    Button(isCleaning ? "清理中…" : "主动清理全部附件") {
+                        cleanupConfirm = .all
+                    }
+                    .font(.headline)
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(
+                        Capsule().stroke(Color.red.opacity(0.7), lineWidth: 1))
+                    .disabled(isCleaning)
+                }
+                Text("经常发图片/文件会占 VPS 空间。清理只删 VPS 上的附件文件，消息文字保留，被清理的附件在聊天里显示「附件已清理」。「主动清理全部」不用等满 30 天，刚发的附件也会删。")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)
@@ -176,22 +196,35 @@ struct StatusView: View {
         }
     }
 
-    private var cleanupConfirmText: String {
+    private func cleanupConfirmText(_ kind: CleanupConfirm) -> String {
         if case .ok(let storage) = storageResult {
-            return "将删除 \(storage.oldCount) 个 30 天前的附件文件，"
-                + "释放约 \(RelayAttachment.formatBytes(storage.oldBytes))。"
+            if kind == .old {
+                return "将删除 \(storage.oldCount) 个 30 天前的附件文件，"
+                    + "释放约 \(RelayAttachment.formatBytes(storage.oldBytes))。"
+                    + "消息文字保留，附件删了不能恢复。"
+            }
+            return "将删除全部 \(storage.attachmentCount) 个附件文件，"
+                + "释放约 \(RelayAttachment.formatBytes(storage.totalBytes))，"
+                + "包括刚发的、还没处理完的附件。"
                 + "消息文字保留，附件删了不能恢复。"
         }
-        return "将删除 30 天前的附件文件，消息文字保留，附件删了不能恢复。"
+        return kind == .old
+            ? "将删除 30 天前的附件文件，消息文字保留，附件删了不能恢复。"
+            : "将删除全部附件文件，包括刚发的。消息文字保留，附件删了不能恢复。"
     }
 
-    private func runCleanup() {
+    private func runCleanup(_ kind: CleanupConfirm) {
         guard !isCleaning else { return }
         isCleaning = true
         cleanupMessage = nil
         Task {
             do {
-                let result = try await state.cleanupOldAttachments()
+                let result: StorageCleanupResult
+                if kind == .old {
+                    result = try await state.cleanupOldAttachments()
+                } else {
+                    result = try await state.cleanupAllAttachments()
+                }
                 cleanupMessage = "已清理 \(result.deletedCount) 个附件，"
                     + "释放 \(RelayAttachment.formatBytes(result.freedBytes))。"
                 // 成功后刷新统计（顺带把整页状态刷一遍）。

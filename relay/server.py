@@ -1293,21 +1293,31 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def h_storage_cleanup(self):
-        # 手动清理超过 days 天的附件文件：消息与附件记录保留（标记
-        # deleted，下载 410），只删磁盘文件。挂消息附件不自动删，
-        # 清理只能由本端点触发；孤儿附件 24 小时清理规则不变。
+        # 手动清理附件文件：消息与附件记录保留（标记 deleted，
+        # 下载 410），只删磁盘文件。两种模式：{days:N} 只删超过
+        # N 天的（N 下限 7 防误删近期）；{all:true} 主动清理全部
+        # 附件（含刚发的，App 侧删前二次确认）。挂消息附件不自动
+        # 删，清理只能由本端点触发；孤儿附件 24 小时规则不变。
         self.require_device()
         body = self.read_body()
+        clean_all = body.get("all", False)
+        if type(clean_all) is not bool:
+            raise bad("all 须为布尔值")
         days = body.get("days", STORAGE_OLD_DAYS)
-        if type(days) is not int or days < CLEANUP_MIN_DAYS or days > 3650:
+        if not clean_all and (type(days) is not int
+                              or days < CLEANUP_MIN_DAYS or days > 3650):
             raise bad(f"days 须为 {CLEANUP_MIN_DAYS}..3650 的整数")
         now = time.time()
-        cutoff = now - days * 86400
         with STORE.lock:
-            rows = STORE.db.execute(
-                "SELECT id, size, message_id FROM attachments "
-                "WHERE deleted=0 AND created_at<?", (cutoff,),
-            ).fetchall()
+            if clean_all:
+                rows = STORE.db.execute(
+                    "SELECT id, size, message_id FROM attachments "
+                    "WHERE deleted=0").fetchall()
+            else:
+                rows = STORE.db.execute(
+                    "SELECT id, size, message_id FROM attachments "
+                    "WHERE deleted=0 AND created_at<?",
+                    (now - days * 86400,)).fetchall()
             att_ids = [r["id"] for r in rows]
             freed = sum(r["size"] for r in rows)
             msg_ids = sorted({r["message_id"] for r in rows
@@ -1337,7 +1347,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # 文件已不在也算清理完成（记录已标记）
         self.send_json(200, {"deleted_count": len(att_ids),
                              "freed_bytes": freed},
-                       note=f"storage_cleanup days={days} "
+                       note=f"storage_cleanup all={int(clean_all)} days={days} "
                             f"deleted={len(att_ids)} freed={freed}")
 
     # ---- 端点：App 远程日志（原 app/relay 副本功能，v3 并入） ----

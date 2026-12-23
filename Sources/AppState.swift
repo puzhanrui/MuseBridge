@@ -858,6 +858,22 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 主动清理全部附件文件（含刚发的，消息保留）。只记事件和数量。
+    func cleanupAllAttachments() async throws -> StorageCleanupResult {
+        guard let token = deviceToken else {
+            throw RelayError.http(status: 401, message: "尚未配对")
+        }
+        do {
+            let result = try await client.cleanupAllStorage(token: token)
+            log("storage_cleanup_all",
+                "deleted=\(result.deletedCount) freed=\(result.freedBytes)")
+            return result
+        } catch {
+            log("storage_cleanup_all_fail", "\(error)", level: "error")
+            throw error
+        }
+    }
+
     // MARK: - 分享收件箱导入（v1.0.14）
 
     /// 打开 musebridge://share：带 text 参数是扩展的降级传法（共享容器不可用），

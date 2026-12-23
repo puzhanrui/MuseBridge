@@ -157,6 +157,14 @@ struct RelayClient {
             jsonBody: ["days": days], timeoutInterval: 30)
     }
 
+    /// 主动清理 VPS 上全部附件文件（含刚发的，消息保留）。
+    /// 调用前必须已在界面二次确认。
+    func cleanupAllStorage(token: String) async throws -> StorageCleanupResult {
+        try await request(
+            path: "/device/storage/cleanup", method: "POST", token: token,
+            jsonBody: ["all": true], timeoutInterval: 30)
+    }
+
     // MARK: - 附件（Bearer device_token，上限 20MB）
 
     /// POST /attachments：raw body 是文件字节，X-Filename 为 percent-encoded UTF-8 文件名，
