@@ -1012,7 +1012,7 @@ struct SelectableLinkText: View {
     var body: some View {
         let size = measuredSize
         SelectableTextView(
-            attributedText: attributedText, onCopy: onCopy)
+            attributedText: attributedText, measuredSize: size, onCopy: onCopy)
             .frame(width: size.width, height: size.height)
     }
 
@@ -1050,7 +1050,7 @@ struct SelectableLinkText: View {
             context: nil)
         return CGSize(
             width: min(maxWidth, max(10, ceil(rect.width) + 2)),
-            height: max(ceil(rect.height), ceil(uiFont.lineHeight)))
+            height: max(ceil(rect.height) + 2, ceil(uiFont.lineHeight)))
     }
 }
 
@@ -1058,6 +1058,7 @@ struct SelectableLinkText: View {
 /// 复制走系统剪贴板；点链接打开浏览器。
 struct SelectableTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
+    let measuredSize: CGSize
     var onCopy: ((Int) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -1073,17 +1074,36 @@ struct SelectableTextView: UIViewRepresentable {
         textView.backgroundColor = .clear
         textView.textContainerInset = .zero
         textView.textContainer.lineFragmentPadding = 0
-        textView.textContainer.widthTracksTextView = true
+        // 关键（v1.0.10 真机排版全乱的根源）：不能让 UITextView 自己按
+        // 最长一行报固有尺寸。它的固有宽度是整段不换行的宽度、固有高度
+        // 按那个宽度算，SwiftUI 的 .frame 压不住 required 的抗压缩优先级，
+        // 结果文字单行横向溢出屏外、气泡被撑成一大截空白。
+        // 这里把量好的宽高喂给它：容器宽度固定为量测宽度并强制换行，
+        // 固有尺寸也只报量测值（见 CopyLoggingTextView），
+        // 抗压缩/拥抱优先级降到最低，完全听 SwiftUI 给的 frame。
+        textView.textContainer.widthTracksTextView = false
+        textView.textContainer.lineBreakMode = .byWordWrapping
+        textView.measuredSize = measuredSize
+        textView.textContainer.size = CGSize(
+            width: measuredSize.width, height: .greatestFiniteMagnitude)
+        textView.clipsToBounds = true
         textView.tintColor = UIColor(Color.brandPink)
-        textView.setContentHuggingPriority(.required, for: .horizontal)
-        textView.setContentHuggingPriority(.required, for: .vertical)
-        textView.setContentCompressionResistancePriority(.required, for: .horizontal)
-        textView.setContentCompressionResistancePriority(.required, for: .vertical)
+        textView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        textView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        textView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         return textView
     }
 
     func updateUIView(_ textView: CopyLoggingTextView, context: Context) {
         textView.onCopy = onCopy
+        if textView.measuredSize != measuredSize {
+            textView.measuredSize = measuredSize
+            textView.textContainer.size = CGSize(
+                width: measuredSize.width,
+                height: .greatestFiniteMagnitude)
+            textView.invalidateIntrinsicContentSize()
+        }
         // 内容没变不重设，避免把用户正在选的范围冲掉。
         if context.coordinator.lastText != attributedText.string {
             context.coordinator.lastText = attributedText.string
@@ -1109,6 +1129,13 @@ struct SelectableTextView: UIViewRepresentable {
 /// 复制时回调选中长度，记远程日志验证长按复制真的进了剪贴板。
 final class CopyLoggingTextView: UITextView {
     var onCopy: ((Int) -> Void)?
+    /// SwiftUI 侧量好的宽高；固有尺寸只报这个，不报 UITextView
+    /// 自己按不换行算的尺寸，否则会把气泡撑出屏外（v1.0.10）。
+    var measuredSize: CGSize = .zero
+
+    override var intrinsicContentSize: CGSize {
+        measuredSize == .zero ? super.intrinsicContentSize : measuredSize
+    }
 
     override func copy(_ sender: Any?) {
         let length = selectedRange.length

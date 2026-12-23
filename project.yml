@@ -21,7 +21,7 @@ targets:
         CFBundleLocalizations:
           - zh-Hans
           - en
-        CFBundleShortVersionString: "1.0.10"
+        CFBundleShortVersionString: "1.0.11"
         CFBundleVersion: "10"
         UILaunchStoryboardName: LaunchScreen
         UIRequiresFullScreen: true
@@ -37,8 +37,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dong.musebridge
-        MARKETING_VERSION: "1.0.10"
-        CURRENT_PROJECT_VERSION: "10"
+        MARKETING_VERSION: "1.0.11"
+        CURRENT_PROJECT_VERSION: "11"
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         SWIFT_VERSION: "5.0"
