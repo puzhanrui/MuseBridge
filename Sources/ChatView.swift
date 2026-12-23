@@ -14,6 +14,8 @@ struct ChatView: View {
     // 输入框是 UITextView 桥接，用普通 Bool 驱动 become/resignFirstResponder，
     // 不能用 @FocusState：它的 Binding 类型与 GrowingTextView 的 Binding<Bool> 不兼容。
     @State private var inputFocused = false
+    /// 顶部提示（如「已复制」）自动关闭的计时任务；新提示进来先取消旧的重新计时。
+    @State private var noticeDismissWork: DispatchWorkItem?
 
     /// 所有 sheet 走同一个枚举 item，避免多个 .sheet 互相顶掉（iOS 15 已知坑）。
     enum ActiveSheet: Identifiable {
@@ -70,6 +72,18 @@ struct ChatView: View {
         .clipped()
         .sheet(item: $activeSheet) { sheet in
             sheetContent(sheet)
+        }
+        // 顶部提示 3 秒自动关闭，不用手动点 ×（dong 2026-12-23 要求）；
+        // 提示内容变化（哪怕文案相同、重新赋值）都重新计时。
+        .onChange(of: state.notice) { notice in
+            noticeDismissWork?.cancel()
+            noticeDismissWork = nil
+            guard notice != nil else { return }
+            let work = DispatchWorkItem {
+                withAnimation { state.notice = nil }
+            }
+            noticeDismissWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
         }
     }
 
