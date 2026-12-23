@@ -92,13 +92,18 @@ jobs:
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
           NOTES="本版更新（v1.0.17）：「我的提问」每个话题都适配——之前圆点轨和抽屉入口在提问少于 2 个的话题里被隐藏，只有主对话看得到；现在每个话题右侧都有圆点轨和抽屉入口，1 个提问也显示圆点，空话题点开抽屉会提示还没有提问。含 v1.0.16 我的提问右侧定位、v1.0.15 主动清理全部附件、v1.0.14 多话题/搜索/Markdown 排版/分享扩展/状态页。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。支持文字、图片和文件双向收发（附件上限 20MB）。安装：下载 MuseBridge-v$VERSION.ipa，用巨魔打开安装即可，覆盖安装保留配对和数据。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            # 同版本重跑：替换附件并更新说明，不重复建 Release。
+          ls -lh "build/MuseBridge-v$VERSION.ipa"
+          if gh release view "$TAG"; then
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber
             gh release edit "$TAG" --notes "$NOTES"
           else
             gh release create "$TAG" "build/MuseBridge-v$VERSION.ipa" \
               --title "MuseBridge $TAG" \
               --notes "$NOTES" \
-              --latest
+              --latest || {
+                echo "create failed, retry as upload+edit"
+                gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber
+                gh release edit "$TAG" --notes "$NOTES"
+              }
           fi
+          gh release view "$TAG"
