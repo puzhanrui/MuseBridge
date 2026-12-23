@@ -41,6 +41,14 @@ struct RelayMessage: Codable, Identifiable, Equatable {
     // 本地乐观附件消息的待发送文件路径（Documents/pending 下），重试时复用。
     // 不进 CodingKeys：不参与编解码，服务端消息和旧缓存解码后为 nil。
     var localAttachmentPath: String?
+    // 多附件乐观消息：与 attachments 一一对应的本地待发送文件路径。
+    var localAttachmentPaths: [String] = []
+
+    /// 第 index 个附件的本地路径（多附件优先，兼容旧单附件字段）。
+    func localPath(at index: Int) -> String? {
+        if index < localAttachmentPaths.count { return localAttachmentPaths[index] }
+        return index == 0 ? localAttachmentPath : nil
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -66,7 +74,8 @@ struct RelayMessage: Codable, Identifiable, Equatable {
         createdAt: Double,
         updatedAt: Double,
         attachments: [RelayAttachment] = [],
-        localAttachmentPath: String? = nil
+        localAttachmentPath: String? = nil,
+        localAttachmentPaths: [String] = []
     ) {
         self.id = id
         self.clientId = clientId
@@ -79,6 +88,7 @@ struct RelayMessage: Codable, Identifiable, Equatable {
         self.updatedAt = updatedAt
         self.attachments = attachments
         self.localAttachmentPath = localAttachmentPath
+        self.localAttachmentPaths = localAttachmentPaths
     }
 
     init(from decoder: Decoder) throws {
@@ -95,6 +105,7 @@ struct RelayMessage: Codable, Identifiable, Equatable {
         // 旧缓存（v1.0.2 及以前）没有 attachments 字段，必须兼容，不能解码失败丢历史。
         attachments = try container.decodeIfPresent([RelayAttachment].self, forKey: .attachments) ?? []
         localAttachmentPath = nil
+        localAttachmentPaths = []
     }
 
     func encode(to encoder: Encoder) throws {

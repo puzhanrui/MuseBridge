@@ -7,11 +7,13 @@ import QuickLook
 // 附件相关的 UIKit 封装：照片选择（PHPicker，iOS 14+，不需要相册权限）、
 // 文件选择（UIDocumentPicker asCopy，iOS 14+）、图片全屏查看、QuickLook 预览、分享面板。
 
-// MARK: - 照片选择
+// MARK: - 照片选择（可多选，最多 4 张/个，与中继单条上限一致）
 
 struct PhotoPickerView: UIViewControllerRepresentable {
-    /// 拿到图片字节、文件名、mime 后回调（主线程）。
-    var onPick: (Data, String, String) -> Void
+    /// 还能再选几个（输入区已有附件时相应减少），至少 1。
+    var maxSelection: Int = 4
+    /// 拿到多张图片/视频的字节、文件名、mime 后回调（主线程，顺序与选择一致）。
+    var onPick: ([(Data, String, String)]) -> Void
     var onError: (String) -> Void
     var onCancel: () -> Void
 
@@ -22,7 +24,7 @@ struct PhotoPickerView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var configuration = PHPickerConfiguration()
         configuration.filter = .any(of: [.images, .videos])
-        configuration.selectionLimit = 1
+        configuration.selectionLimit = max(1, min(maxSelection, 4))
         let picker = PHPickerViewController(configuration: configuration)
         picker.delegate = context.coordinator
         return picker
@@ -41,24 +43,63 @@ struct PhotoPickerView: UIViewControllerRepresentable {
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             picker.dismiss(animated: true)
-            guard let provider = results.first?.itemProvider else {
+            guard !results.isEmpty else {
                 parent.onCancel()
                 return
             }
-
             let onPick = parent.onPick
             let onError = parent.onError
+            let providers = results.map { $0.itemProvider }
+            Task {
+                var picked: [(Data, String, String)] = []
+                var failed = 0
+                var tooLarge = false
+                // 逐个顺序读，保持选择顺序，也避免多张大图同时进内存。
+                for provider in providers {
+                    switch await PhotoPickerView.load(provider) {
+                    case .success(let item):
+                        picked.append(item)
+                    case .tooLarge:
+                        tooLarge = true
+                        failed += 1
+                    case .failed:
+                        failed += 1
+                    }
+                }
+                await MainActor.run {
+                    if !picked.isEmpty {
+                        onPick(picked)
+                    }
+                    if tooLarge {
+                        onError("有视频太大了，最大支持 20MB，已跳过太大的那个。")
+                    } else if failed > 0 && picked.isEmpty {
+                        onError("选的照片读不出来，请换一张再试。")
+                    } else if failed > 0 {
+                        onError("有 \(failed) 张读不出来，已跳过，其余已添加。")
+                    }
+                }
+            }
+        }
+    }
 
-            // 视频：走文件表示（loadDataRepresentation 对视频不可靠），
-            // 先看大小，超 20MB 不读进内存。
-            if let videoIdentifier = provider.registeredTypeIdentifiers.first(where: {
-                UTType($0)?.conforms(to: .movie) == true
-            }) {
-                let utType = UTType(videoIdentifier)
-                let mime = utType?.preferredMIMEType ?? "video/quicktime"
-                let ext = utType?.preferredFilenameExtension ?? "mov"
-                let filename = PhotoPickerView.filename(
-                    suggestedName: provider.suggestedName, extension: ext)
+    enum LoadResult {
+        case success((Data, String, String))
+        case tooLarge
+        case failed
+    }
+
+    static func load(_ provider: NSItemProvider) async -> LoadResult {
+        // 视频：走文件表示（loadDataRepresentation 对视频不可靠），
+        // 先看大小，超 20MB 不读进内存。
+        if let videoIdentifier = provider.registeredTypeIdentifiers.first(where: {
+            UTType($0)?.conforms(to: .movie) == true
+        }) {
+            let utType = UTType(videoIdentifier)
+            let mime = utType?.preferredMIMEType ?? "video/quicktime"
+            let ext = utType?.preferredFilenameExtension ?? "mov"
+            let filename = PhotoPickerView.filename(
+                suggestedName: provider.suggestedName, extension: ext)
+            return await withCheckedContinuation { continuation in
                 _ = provider.loadFileRepresentation(
                     forTypeIdentifier: videoIdentifier) { url, _ in
                     // 回调里的临时文件回调结束即失效，必须在这里同步读完。
@@ -73,36 +114,32 @@ struct PhotoPickerView: UIViewControllerRepresentable {
                             data = try? Data(contentsOf: url)
                         }
                     }
-                    DispatchQueue.main.async {
-                        if tooLarge {
-                            onError("视频太大了，最大支持 20MB，换个短一点的再发。")
-                        } else if let data = data, !data.isEmpty {
-                            onPick(data, filename, mime)
-                        } else {
-                            onError("这个视频读不出来，请换一个再试。")
-                        }
+                    if tooLarge {
+                        continuation.resume(returning: .tooLarge)
+                    } else if let data = data, !data.isEmpty {
+                        continuation.resume(returning: .success((data, filename, mime)))
+                    } else {
+                        continuation.resume(returning: .failed)
                     }
                 }
-                return
             }
+        }
 
-            // 图片：挑一个图片类型标识（jpeg/png/heic 等），mime 与扩展名都从 UTType 推。
-            let typeIdentifier = provider.registeredTypeIdentifiers.first { identifier in
-                UTType(identifier)?.conforms(to: .image) == true
-            } ?? UTType.image.identifier
-            let utType = UTType(typeIdentifier)
-            let mime = utType?.preferredMIMEType ?? "image/jpeg"
-            let ext = utType?.preferredFilenameExtension ?? "jpg"
-            let filename = PhotoPickerView.filename(
-                suggestedName: provider.suggestedName, extension: ext)
-
+        // 图片：挑一个图片类型标识（jpeg/png/heic 等），mime 与扩展名都从 UTType 推。
+        let typeIdentifier = provider.registeredTypeIdentifiers.first { identifier in
+            UTType(identifier)?.conforms(to: .image) == true
+        } ?? UTType.image.identifier
+        let utType = UTType(typeIdentifier)
+        let mime = utType?.preferredMIMEType ?? "image/jpeg"
+        let ext = utType?.preferredFilenameExtension ?? "jpg"
+        let filename = PhotoPickerView.filename(
+            suggestedName: provider.suggestedName, extension: ext)
+        return await withCheckedContinuation { continuation in
             _ = provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
-                DispatchQueue.main.async {
-                    if let data = data, !data.isEmpty {
-                        onPick(data, filename, mime)
-                    } else {
-                        onError("这张照片读不出来，请换一张再试。")
-                    }
+                if let data = data, !data.isEmpty {
+                    continuation.resume(returning: .success((data, filename, mime)))
+                } else {
+                    continuation.resume(returning: .failed)
                 }
             }
         }
@@ -121,10 +158,10 @@ struct PhotoPickerView: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - 文件选择
+// MARK: - 文件选择（可多选，最多 4 个）
 
 struct DocumentPickerView: UIViewControllerRepresentable {
-    var onPick: (Data, String, String) -> Void
+    var onPick: ([(Data, String, String)]) -> Void
     var onError: (String) -> Void
     var onCancel: () -> Void
 
@@ -137,7 +174,7 @@ struct DocumentPickerView: UIViewControllerRepresentable {
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: [.item], asCopy: true)
         picker.delegate = context.coordinator
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = true
         return picker
     }
 
@@ -157,33 +194,35 @@ struct DocumentPickerView: UIViewControllerRepresentable {
             didPickDocumentsAt urls: [URL]
         ) {
             controller.dismiss(animated: true)
-            guard let url = urls.first else {
+            guard !urls.isEmpty else {
                 parent.onCancel()
                 return
             }
-
-            // asCopy 本不需要，仍按规范处理 security-scoped 以防万一。
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer {
-                if scoped { url.stopAccessingSecurityScopedResource() }
+            var picked: [(Data, String, String)] = []
+            for url in urls {
+                // asCopy 本不需要，仍按规范处理 security-scoped 以防万一。
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer {
+                    if scoped { url.stopAccessingSecurityScopedResource() }
+                }
+                let filename = url.lastPathComponent
+                // 先看大小，超 20MB 不读进内存直接提示（AppState 发送前也会再拦一次）。
+                if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
+                   size.intValue > AppState.maxAttachmentBytes {
+                    parent.onError(
+                        "「\(filename)」太大了（\(RelayAttachment.formatBytes(size.intValue))），最大支持 20MB，这次没有添加。")
+                    return
+                }
+                guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                    parent.onError("「\(filename)」读不出来，这次没有添加，请换一个再试。")
+                    return
+                }
+                let ext = url.pathExtension
+                let mime = UTType(filenameExtension: ext)?.preferredMIMEType
+                    ?? "application/octet-stream"
+                picked.append((data, filename, mime))
             }
-
-            let filename = url.lastPathComponent
-            // 先看大小，超 20MB 不读进内存直接提示（AppState 发送前也会再拦一次）。
-            if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
-               size.intValue > AppState.maxAttachmentBytes {
-                parent.onError(
-                    "文件太大了（\(RelayAttachment.formatBytes(size.intValue))），最大支持 20MB，换个小一点的再发。")
-                return
-            }
-            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
-                parent.onError("这个文件读不出来，请换一个再试。")
-                return
-            }
-            let ext = url.pathExtension
-            let mime = UTType(filenameExtension: ext)?.preferredMIMEType
-                ?? "application/octet-stream"
-            parent.onPick(data, filename, mime)
+            parent.onPick(picked)
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {

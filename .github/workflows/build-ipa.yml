@@ -52,6 +52,9 @@ jobs:
           echo "BundleID:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
           echo "MinimumOSVersion:"; /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
           echo "Version:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          echo "DevelopmentRegion:"; /usr/libexec/PlistBuddy -c 'Print :CFBundleDevelopmentRegion' "$APP/Info.plist"
+          test -d "$APP/zh-Hans.lproj"
+          ls "$APP/zh-Hans.lproj"
           # IPA 文件名带版本号（MuseBridge-v1.0.8.ipa），下载下来不会同名分不清。
           VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
           test -n "$VERSION"

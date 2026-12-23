@@ -262,71 +262,105 @@ final class AppState: ObservableObject {
     // MARK: - 发送附件（图片/文件）
 
     /// 点发送时调用（附件先在输入区预览、可带 caption 说明）：
-    /// 先存 pending 目录、乐观上屏（图片可本地预览），
-    /// 后台上传 → 发消息 → 合并服务端版本。失败保留本地文件，点按重试复用。
-    /// type 由调用方按 mime 判断传 "image" 或 "file"。
-    func sendAttachment(data: Data, filename: String, mime: String, type: String, caption: String = "") {
-        guard deviceToken != nil else { return }
-        guard !data.isEmpty else {
-            notice = "这个文件是空的，发不了。"
-            return
+    /// 一条消息最多带 4 个附件（中继上限），先存 pending 目录、乐观上屏
+    /// （图片可本地预览），后台逐个上传 → 一条消息发出 → 合并服务端版本。
+    /// 失败保留本地文件，点按重试复用。type 按是否全是图片自动判断。
+    /// 返回是否已排队发送；校验没过返回 false，界面保留已选附件不清空。
+    @discardableResult
+    func sendAttachments(
+        items: [(data: Data, filename: String, mime: String)],
+        caption: String = ""
+    ) -> Bool {
+        guard deviceToken != nil, !items.isEmpty else { return false }
+        guard items.count <= 4 else {
+            notice = "一次最多发 4 个附件，多出来的请下一条再发。"
+            return false
         }
-        guard data.count <= AppState.maxAttachmentBytes else {
-            notice = "文件太大了（\(RelayAttachment.formatBytes(data.count))），最大支持 20MB，换个小一点的再发。"
-            return
+        for item in items {
+            guard !item.data.isEmpty else {
+                notice = "有文件是空的，发不了。"
+                return false
+            }
+            guard item.data.count <= AppState.maxAttachmentBytes else {
+                notice = "文件太大了（\(RelayAttachment.formatBytes(item.data.count))），最大支持 20MB，换个小一点的再发。"
+                return false
+            }
         }
 
         let clientId = UUID().uuidString
-        let safeName = AppState.sanitizedFilename(filename)
-        let pendingURL = AppState.pendingDirectory
-            .appendingPathComponent("\(clientId)-\(safeName)")
+        var placeholders: [RelayAttachment] = []
+        var localPaths: [String] = []
         do {
             try FileManager.default.createDirectory(
                 at: AppState.pendingDirectory, withIntermediateDirectories: true)
-            try data.write(to: pendingURL, options: .atomic)
+            for (index, item) in items.enumerated() {
+                let safeName = AppState.sanitizedFilename(item.filename)
+                let pendingURL = AppState.pendingDirectory
+                    .appendingPathComponent("\(clientId)-\(index)-\(safeName)")
+                try item.data.write(to: pendingURL, options: .atomic)
+                placeholders.append(RelayAttachment(
+                    id: "local-\(clientId)-\(index)", filename: item.filename,
+                    mime: item.mime, size: item.data.count, sha256: nil))
+                localPaths.append(pendingURL.path)
+            }
         } catch {
             notice = "文件保存失败，请再选一次。"
-            return
+            return false
         }
 
+        let allImages = items.allSatisfy { $0.mime.lowercased().hasPrefix("image/") }
         let now = Date().timeIntervalSince1970
-        let placeholder = RelayAttachment(
-            id: "local-\(clientId)", filename: filename,
-            mime: mime, size: data.count, sha256: nil)
         let temp = RelayMessage(
-            id: nextTempId, clientId: clientId, role: "user", type: type,
+            id: nextTempId, clientId: clientId, role: "user",
+            type: allImages ? "image" : "file",
             text: caption.trimmingCharacters(in: .whitespacesAndNewlines),
             status: "sending", inReplyTo: nil,
             createdAt: now, updatedAt: now,
-            attachments: [placeholder],
-            localAttachmentPath: pendingURL.path)
+            attachments: placeholders,
+            localAttachmentPath: localPaths.first,
+            localAttachmentPaths: localPaths)
         nextTempId -= 1
         messages.append(temp)
         sortMessages()
         Task { await deliverAttachment(temp) }
+        return true
     }
 
     private func deliverAttachment(_ temp: RelayMessage) async {
         guard let token = deviceToken, let clientId = temp.clientId else { return }
-        guard let localPath = temp.localAttachmentPath,
-              let data = try? Data(contentsOf: URL(fileURLWithPath: localPath)),
-              let placeholder = temp.attachments.first else {
+        let localPaths = temp.localAttachmentPaths.isEmpty
+            ? [temp.localAttachmentPath].compactMap { $0 }
+            : temp.localAttachmentPaths
+        guard localPaths.count == temp.attachments.count, !localPaths.isEmpty else {
             markFailed(clientId: clientId)
             notice = "本地文件已不在了，请重新选择发送。"
             return
         }
         do {
-            let uploaded = try await client.uploadAttachment(
-                token: token, data: data,
-                filename: placeholder.filename, mime: placeholder.mime)
+            var uploadedIds: [String] = []
+            for (index, placeholder) in temp.attachments.enumerated() {
+                guard let data = try? Data(
+                    contentsOf: URL(fileURLWithPath: localPaths[index])) else {
+                    markFailed(clientId: clientId)
+                    notice = "本地文件已不在了，请重新选择发送。"
+                    return
+                }
+                let uploaded = try await client.uploadAttachment(
+                    token: token, data: data,
+                    filename: placeholder.filename, mime: placeholder.mime)
+                // 把刚上传的文件直接放进附件缓存，服务端气泡不用再下载一遍自己的图。
+                cacheDownloaded(data: data, for: uploaded)
+                uploadedIds.append(uploaded.id)
+            }
             let saved = try await client.sendMessage(
                 token: token, clientId: clientId, text: temp.text,
-                type: temp.type, attachmentIds: [uploaded.id])
-            // 把刚上传的文件直接放进附件缓存，服务端气泡不用再下载一遍自己的图。
-            cacheDownloaded(data: data, for: uploaded)
+                type: temp.type, attachmentIds: uploadedIds)
+            log("send_attachments_ok", "count=\(uploadedIds.count)")
             merge([saved])
             connectionState = .connected
-            try? FileManager.default.removeItem(atPath: localPath)
+            for path in localPaths {
+                try? FileManager.default.removeItem(atPath: path)
+            }
         } catch let error as RelayError where error.isUnauthorized {
             handleUnauthorized()
         } catch {
@@ -344,7 +378,7 @@ final class AppState: ObservableObject {
         if let index = messages.firstIndex(where: { $0.id == current.id }) {
             messages[index].status = "sending"
         }
-        if current.localAttachmentPath != nil || current.type == "image" || current.type == "file" {
+        if !current.localAttachmentPaths.isEmpty || current.localAttachmentPath != nil || current.type == "image" || current.type == "file" {
             Task { await deliverAttachment(current) }
         } else {
             Task { await deliver(current) }

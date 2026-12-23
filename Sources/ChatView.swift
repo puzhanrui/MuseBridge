@@ -6,8 +6,9 @@ struct ChatView: View {
 
     @State private var draft = ""
     @State private var draftHeight: CGFloat = 36
-    /// 已选但还没发的附件：先放进输入区预览，可配文字说明再一起发。
-    @State private var pendingAttachment: PendingAttachment?
+    /// 已选但还没发的附件（最多 4 个）：先放进输入区预览，可配文字说明再一起发，
+    /// 可继续点 ＋ 追加，不会覆盖已选的（v1.0.9 真机反馈：再加一张前一张没了）。
+    @State private var pendingAttachments: [PendingAttachment] = []
     @State private var showAttachMenu = false
     @State private var activeSheet: ActiveSheet?
     // 输入框是 UITextView 桥接，用普通 Bool 驱动 become/resignFirstResponder，
@@ -34,8 +35,21 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        pendingAttachment != nil
+        !pendingAttachments.isEmpty
             || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 把新选的附件追加进输入区（最多 4 个，超出的不加并提示），不覆盖已选的。
+    private func appendPending(_ items: [(Data, String, String)]) {
+        let room = max(0, 4 - pendingAttachments.count)
+        let accepted = items.prefix(room)
+        pendingAttachments.append(contentsOf: accepted.map {
+            PendingAttachment(data: $0.0, filename: $0.1, mime: $0.2)
+        })
+        if items.count > room {
+            state.notice = "一次最多发 4 个附件，已添加前 \(room) 个，其余下一条再发。"
+        }
+        inputFocused = true
     }
 
     var body: some View {
@@ -67,12 +81,11 @@ struct ChatView: View {
                 .environmentObject(state)
         case .photoPicker:
             PhotoPickerView(
-                onPick: { data, filename, mime in
+                maxSelection: max(1, 4 - pendingAttachments.count),
+                onPick: { items in
                     activeSheet = nil
-                    // 不立刻发：先放进输入区，可写说明、可取消，点发送才发。
-                    pendingAttachment = PendingAttachment(
-                        data: data, filename: filename, mime: mime)
-                    inputFocused = true
+                    // 不立刻发：追加进输入区，可写说明、可逐个取消，点发送才发。
+                    appendPending(items)
                 },
                 onError: { message in
                     activeSheet = nil
@@ -81,12 +94,10 @@ struct ChatView: View {
                 onCancel: { activeSheet = nil })
         case .documentPicker:
             DocumentPickerView(
-                onPick: { data, filename, mime in
+                onPick: { items in
                     activeSheet = nil
-                    // 不立刻发：先放进输入区，可写说明、可取消，点发送才发。
-                    pendingAttachment = PendingAttachment(
-                        data: data, filename: filename, mime: mime)
-                    inputFocused = true
+                    // 不立刻发：追加进输入区，可写说明、可逐个取消，点发送才发。
+                    appendPending(items)
                 },
                 onError: { message in
                     activeSheet = nil
@@ -292,13 +303,17 @@ struct ChatView: View {
 
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let pending = pendingAttachment {
-                pendingAttachmentPreview(pending)
+            if !pendingAttachments.isEmpty {
+                pendingAttachmentsPreview
             }
             HStack(alignment: .bottom, spacing: 10) {
                 Button {
-                    inputFocused = false
-                    showAttachMenu = true
+                    if pendingAttachments.count >= 4 {
+                        state.notice = "已添加 4 个附件（一次最多 4 个），先发这条再发下一条。"
+                    } else {
+                        inputFocused = false
+                        showAttachMenu = true
+                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 18, weight: .medium))
@@ -312,7 +327,7 @@ struct ChatView: View {
                 // 不再像单行 TextField 那样一直往右走不换行。
                 ZStack(alignment: .topLeading) {
                     if draft.isEmpty {
-                        Text(pendingAttachment == nil ? "发消息给 Muse" : "给附件写说明（可不写）")
+                        Text(pendingAttachments.isEmpty ? "发消息给 Muse" : "给附件写说明（可不写）")
                             .font(.body)
                             .foregroundColor(.white.opacity(0.45))
                             .padding(.top, 8)
@@ -357,55 +372,73 @@ struct ChatView: View {
         }
     }
 
-    /// 待发附件预览（在输入框里）：图片显缩略图，视频/文件显图标+文件名+大小，
-    /// 右上角 × 取消。下方输入框写说明，点发送附件和说明一起发。
-    private func pendingAttachmentPreview(_ pending: PendingAttachment) -> some View {
-        HStack(spacing: 10) {
-            if pending.isImage, let image = UIImage(data: pending.data) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 56, height: 56)
-                    .clipped()
-                    .cornerRadius(12)
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .circular)
-                        .fill(Color.white.opacity(0.12))
-                    Image(systemName: pending.isVideo ? "play.rectangle.fill" : "doc.fill")
-                        .font(.system(size: 22))
-                        .foregroundColor(.white.opacity(0.85))
+    /// 待发附件预览（在输入框上方横排）：图片显缩略图，视频/文件显图标，
+    /// 每个右上角 × 单独取消；可继续点 ＋ 追加（最多 4 个），不覆盖已选的。
+    private var pendingAttachmentsPreview: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("已添加 \(pendingAttachments.count) 个附件（最多 4 个），可继续点 ＋ 添加，写好说明点发送")
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.7))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(pendingAttachments) { pending in
+                        pendingAttachmentCard(pending)
+                    }
                 }
-                .frame(width: 56, height: 56)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(pending.filename)
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                Text("\(pending.kindText) · \(RelayAttachment.formatBytes(pending.data.count))，写好说明点发送")
-                    .font(.caption)
-                    .foregroundColor(.white.opacity(0.65))
-                    .lineLimit(1)
-                    .textSelection(.enabled)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                pendingAttachment = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white.opacity(0.8))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(Color.white.opacity(0.12)))
+                .padding(.vertical, 2)
             }
         }
         .padding(8)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .circular)
                 .fill(Color.white.opacity(0.08)))
+    }
+
+    private func pendingAttachmentCard(_ pending: PendingAttachment) -> some View {
+        VStack(spacing: 4) {
+            ZStack(alignment: .topTrailing) {
+                if pending.isImage, let image = UIImage(data: pending.data) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 64, height: 64)
+                        .clipped()
+                        .cornerRadius(12)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .circular)
+                            .fill(Color.white.opacity(0.12))
+                        Image(systemName: pending.isVideo ? "play.rectangle.fill" : "doc.fill")
+                            .font(.system(size: 22))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                    .frame(width: 64, height: 64)
+                }
+                Button {
+                    pendingAttachments.removeAll { $0.id == pending.id }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.black.opacity(0.55)))
+                }
+                .offset(x: 6, y: -6)
+            }
+            Text(pending.filename)
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.8))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(width: 72)
+            Text("\(pending.kindText) · \(RelayAttachment.formatBytes(pending.data.count))")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.55))
+                .lineLimit(1)
+                .frame(width: 72)
+        }
     }
 
     /// 等 confirmationDialog 收起动画结束再弹 sheet，
@@ -418,12 +451,15 @@ struct ChatView: View {
 
     private func sendDraft() {
         guard canSend else { return }
-        if let pending = pendingAttachment {
-            state.sendAttachment(
-                data: pending.data, filename: pending.filename,
-                mime: pending.mime, type: pending.isImage ? "image" : "file",
+        if !pendingAttachments.isEmpty {
+            // 校验没过（太大等）时保留已选附件和说明，不让用户重选。
+            let queued = state.sendAttachments(
+                items: pendingAttachments.map {
+                    (data: $0.data, filename: $0.filename, mime: $0.mime)
+                },
                 caption: draft)
-            pendingAttachment = nil
+            guard queued else { return }
+            pendingAttachments = []
         } else {
             state.send(text: draft)
         }
@@ -466,8 +502,14 @@ struct MessageRow: View {
                     .frame(width: 18, height: 18)
             }
             SelectableLinkText(
-                text: message.text, isUser: false, font: .caption,
-                color: .white.opacity(progressFinished ? 0.55 : 0.75))
+                text: message.text, isUser: false,
+                uiFont: UIFont.preferredFont(forTextStyle: .caption1),
+                uiColor: UIColor.white.withAlphaComponent(progressFinished ? 0.55 : 0.75),
+                maxWidth: max(120, UIScreen.main.bounds.width - 170),
+                onCopy: { length in
+                    state.log("longpress_copy", "len=\(length)")
+                    state.notice = "已复制，去粘贴试试"
+                })
             if !message.text.isEmpty {
                 copyButton(text: message.text)
             }
@@ -533,21 +575,27 @@ struct MessageRow: View {
     @ViewBuilder
     private func bubble(isUser: Bool) -> some View {
         let content = VStack(alignment: .leading, spacing: 8) {
-            ForEach(message.attachments) { attachment in
+            ForEach(Array(message.attachments.enumerated()), id: \.element.id) { index, attachment in
                 if attachment.isImage || message.type == "image" {
                     AttachmentImageView(
                         attachment: attachment,
-                        localPath: message.localAttachmentPath,
+                        localPath: message.localPath(at: index),
                         onPreview: onPreviewImage)
                 } else {
                     AttachmentFileView(
                         attachment: attachment,
-                        localPath: message.localAttachmentPath,
+                        localPath: message.localPath(at: index),
                         onOpen: onOpenFile)
                 }
             }
             if let text = bubbleText {
-                SelectableLinkText(text: text, isUser: isUser)
+                SelectableLinkText(
+                    text: text, isUser: isUser,
+                    maxWidth: SelectableLinkText.bubbleMaxWidth(isUser: isUser),
+                    onCopy: { length in
+                        state.log("longpress_copy", "len=\(length)")
+                        state.notice = "已复制，去粘贴试试"
+                    })
             }
         }
         .padding(.horizontal, 16)
@@ -922,7 +970,8 @@ struct KeyboardDismissTapInstaller: UIViewRepresentable {
 
 // MARK: - 待发附件（先放输入区，可配说明再发）
 
-struct PendingAttachment {
+struct PendingAttachment: Identifiable {
+    let id = UUID()
     var data: Data
     var filename: String
     var mime: String
@@ -940,23 +989,41 @@ struct PendingAttachment {
 
 /// 长按可选择复制（全选或拖选一部分）；网址自动识别，
 /// 醒目颜色+下划线，点按直接打开。
+///
+/// 不用 SwiftUI Text + .textSelection：v1.0.8/v1.0.9 真机上长按菜单能出、
+/// 点 Copy 后粘贴却是空的（日志里 copy_button 按钮复制是正常的，坏的只是
+/// 长按选择这条路）。改用不可编辑的 UITextView，系统选择/复制是成熟路径，
+/// 长按菜单（复制/全选等）随 App 的 zh-Hans 本地化显示中文。
 struct SelectableLinkText: View {
     let text: String
     var isUser: Bool = false
-    var font: Font = .body
-    var color: Color = .white
+    var uiFont: UIFont = UIFont.preferredFont(forTextStyle: .body)
+    var uiColor: UIColor = .white
+    var maxWidth: CGFloat = 260
+    var onCopy: ((Int) -> Void)?
 
-    var body: some View {
-        Text(attributedText)
-            .font(font)
-            .foregroundColor(color)
-            .tint(isUser ? Color.yellow : Color.cyan)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
+    /// 气泡内文字最大宽：屏宽减列表边距、头像/留白、气泡内边距。
+    /// 375pt 屏：助手约 209、用户约 255；414pt 屏相应更宽。
+    static func bubbleMaxWidth(isUser: Bool) -> CGFloat {
+        let screen = UIScreen.main.bounds.width
+        return max(140, isUser ? screen - 120 : screen - 166)
     }
 
-    private var attributedText: AttributedString {
-        var result = AttributedString(text)
+    var body: some View {
+        let size = measuredSize
+        SelectableTextView(
+            attributedText: attributedText, onCopy: onCopy)
+            .frame(width: size.width, height: size.height)
+    }
+
+    private var attributedText: NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        let result = NSMutableAttributedString(string: text, attributes: [
+            .font: uiFont,
+            .foregroundColor: uiColor,
+            .paragraphStyle: paragraph,
+        ])
         guard let detector = try? NSDataDetector(
             types: NSTextCheckingResult.CheckingType.link.rawValue) else {
             return result
@@ -965,13 +1032,90 @@ struct SelectableLinkText: View {
         let matches = detector.matches(
             in: text, range: NSRange(location: 0, length: nsText.length))
         for match in matches {
-            guard let url = match.url,
-                  let range = Range(match.range, in: result) else { continue }
-            result[range].link = url
-            result[range].foregroundColor = isUser ? Color.yellow : Color.cyan
-            result[range].underlineStyle = .single
+            guard let url = match.url else { continue }
+            result.addAttributes([
+                .link: url,
+                .foregroundColor: isUser ? UIColor.systemYellow : UIColor.systemCyan,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ], range: match.range)
         }
         return result
+    }
+
+    /// 按最大宽量出实际宽高：短消息气泡按内容收缩，长消息到边换行。
+    private var measuredSize: CGSize {
+        let rect = attributedText.boundingRect(
+            with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil)
+        return CGSize(
+            width: min(maxWidth, max(10, ceil(rect.width) + 2)),
+            height: max(ceil(rect.height), ceil(uiFont.lineHeight)))
+    }
+}
+
+/// 不可编辑、可选择的 UITextView 桥接：长按出系统菜单（中文），
+/// 复制走系统剪贴板；点链接打开浏览器。
+struct SelectableTextView: UIViewRepresentable {
+    let attributedText: NSAttributedString
+    var onCopy: ((Int) -> Void)?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> CopyLoggingTextView {
+        let textView = CopyLoggingTextView()
+        textView.delegate = context.coordinator
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isScrollEnabled = false
+        textView.backgroundColor = .clear
+        textView.textContainerInset = .zero
+        textView.textContainer.lineFragmentPadding = 0
+        textView.textContainer.widthTracksTextView = true
+        textView.tintColor = UIColor(Color.brandPink)
+        textView.setContentHuggingPriority(.required, for: .horizontal)
+        textView.setContentHuggingPriority(.required, for: .vertical)
+        textView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        textView.setContentCompressionResistancePriority(.required, for: .vertical)
+        return textView
+    }
+
+    func updateUIView(_ textView: CopyLoggingTextView, context: Context) {
+        textView.onCopy = onCopy
+        // 内容没变不重设，避免把用户正在选的范围冲掉。
+        if context.coordinator.lastText != attributedText.string {
+            context.coordinator.lastText = attributedText.string
+            textView.attributedText = attributedText
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var lastText: String?
+
+        func textView(
+            _ textView: UITextView,
+            shouldInteractWith URL: URL,
+            in characterRange: NSRange,
+            interaction: UITextItemInteraction
+        ) -> Bool {
+            UIApplication.shared.open(URL)
+            return false
+        }
+    }
+}
+
+/// 复制时回调选中长度，记远程日志验证长按复制真的进了剪贴板。
+final class CopyLoggingTextView: UITextView {
+    var onCopy: ((Int) -> Void)?
+
+    override func copy(_ sender: Any?) {
+        let length = selectedRange.length
+        super.copy(sender)
+        if length > 0 {
+            onCopy?(length)
+        }
     }
 }
 

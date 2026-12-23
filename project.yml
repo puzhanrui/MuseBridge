@@ -4,6 +4,7 @@ options:
   deploymentTarget:
     iOS: "15.0"
   createIntermediateGroups: true
+  developmentLanguage: zh-Hans
 targets:
   MuseBridge:
     type: application
@@ -16,8 +17,12 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: Muse
-        CFBundleShortVersionString: "1.0.9"
-        CFBundleVersion: "9"
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations:
+          - zh-Hans
+          - en
+        CFBundleShortVersionString: "1.0.10"
+        CFBundleVersion: "10"
         UILaunchStoryboardName: LaunchScreen
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
@@ -32,8 +37,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dong.musebridge
-        MARKETING_VERSION: "1.0.9"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "1.0.10"
+        CURRENT_PROJECT_VERSION: "10"
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         SWIFT_VERSION: "5.0"
