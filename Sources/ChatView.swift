@@ -19,6 +19,45 @@ struct ChatView: View {
     @StateObject private var voice = VoiceInputController()
     /// 录音开始前输入框已有的文字，识别结果接在它后面。
     @State private var voiceBaseDraft = ""
+    // 「我的提问」右侧定位（v1.0.16）：圆点轨滑动预览、抽屉开关、当前可见消息。
+    @State private var showQuestionDrawer = false
+    @State private var scrubbingQuestionId: Int?
+    @State private var visibleMessageIds: Set<Int> = []
+
+    /// 当前话题里 dong 提过的问题（只算 dong 的消息），按时间从上到下。
+    private var myQuestions: [MyQuestion] {
+        state.messages.filter { $0.isUser }.map { MyQuestion(message: $0) }
+    }
+
+    /// 当前屏幕所在问题：可见消息中最靠下那条之前（含它）的最后一个提问。
+    private var currentQuestionId: Int? {
+        let questions = myQuestions
+        guard !questions.isEmpty else { return nil }
+        let indexById = Dictionary(uniqueKeysWithValues: state.messages.enumerated().map { ($0.element.id, $0.offset) })
+        let maxVisibleIndex = visibleMessageIds.compactMap { indexById[$0] }.max()
+        guard let maxVisibleIndex = maxVisibleIndex else { return questions.last?.id }
+        var current = questions.first?.id
+        for question in questions {
+            if let index = indexById[question.id], index <= maxVisibleIndex {
+                current = question.id
+            } else {
+                break
+            }
+        }
+        return current
+    }
+
+    /// 定位到某个提问：复用搜索定位的高亮滚动（高亮几秒自动消退）。
+    private func locateQuestion(_ question: MyQuestion, source: String) {
+        state.log("question_locate", source)
+        showQuestionDrawer = false
+        scrubbingQuestionId = nil
+        // 同一条重复定位时先清再设，保证 onChange 再次触发滚动。
+        state.highlightMessageId = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            state.highlightMessageId = question.id
+        }
+    }
 
     /// 所有 sheet 走同一个枚举 item，避免多个 .sheet 互相顶掉（iOS 15 已知坑）。
     enum ActiveSheet: Identifiable {
@@ -77,6 +116,22 @@ struct ChatView: View {
                 inputBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // B 右侧抽屉「我的提问」：点左侧压暗区或右拖关闭。
+            if showQuestionDrawer {
+                MyQuestionsDrawer(
+                    questions: myQuestions,
+                    currentId: currentQuestionId,
+                    topicName: state.currentTopicName,
+                    onClose: {
+                        withAnimation(.easeOut(duration: 0.22)) { showQuestionDrawer = false }
+                    },
+                    onLocate: { question in
+                        locateQuestion(question, source: "drawer")
+                    })
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .zIndex(10)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // 不要在根容器 .clipped()：它会把已铺满全屏的光晕背景裁回安全区，
@@ -364,16 +419,54 @@ struct ChatView: View {
                             })
                             .id(message.id)
                             .frame(maxWidth: .infinity)
+                            // 跟踪当前可见消息，供圆点轨高亮「当前所在问题」。
+                            .onAppear { visibleMessageIds.insert(message.id) }
+                            .onDisappear { visibleMessageIds.remove(message.id) }
                     }
                     Color.clear
                         .frame(height: 1)
                         .id("bottom")
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, 16)
+                .padding(.leading, 16)
+                // 右侧留出圆点轨的位置，气泡文字不被圆点压住。
+                .padding(.trailing, myQuestions.count >= 2 ? 34 : 16)
                 .padding(.vertical, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A 右边缘圆点轨 + 滑动预览卡（提问少于 2 个时不显示，不占地方）。
+            .overlay(
+                Group {
+                    if myQuestions.count >= 2 {
+                        HStack(spacing: 6) {
+                            if let scrubbingId = scrubbingQuestionId,
+                               let index = myQuestions.firstIndex(where: { $0.id == scrubbingId }) {
+                                QuestionPreviewCard(
+                                    question: myQuestions[index],
+                                    index: index,
+                                    total: myQuestions.count)
+                            }
+                            QuestionRailView(
+                                questions: myQuestions,
+                                currentId: currentQuestionId,
+                                scrubbingId: $scrubbingQuestionId,
+                                onLocate: { question in
+                                    locateQuestion(question, source: "rail")
+                                },
+                                onOpenDrawer: {
+                                    state.log("question_drawer_open")
+                                    inputFocused = false
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        showQuestionDrawer = true
+                                    }
+                                })
+                        }
+                        .padding(.trailing, 4)
+                        .padding(.vertical, 8)
+                    }
+                },
+                alignment: .trailing
+            )
             // 点消息区空白处收回键盘；向下拖动列表也可交互式收回。
             // SwiftUI 的 scrollDismissesKeyboard 要 iOS 16，这里用 UIKit 桥接，
             // 保证 iOS 15.3.1 上也能用（真机反馈：点空白处输入法不收回）。
@@ -390,6 +483,10 @@ struct ChatView: View {
                 }
             }
             .onChange(of: state.currentTopicId) { _ in
+                // 切话题：圆点轨/抽屉随话题刷新，旧话题的可见状态清掉。
+                visibleMessageIds = []
+                scrubbingQuestionId = nil
+                showQuestionDrawer = false
                 if state.highlightMessageId == nil {
                     scrollToBottom(proxy, animated: false)
                 }

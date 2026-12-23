@@ -31,8 +31,8 @@ targets:
         CFBundleLocalizations:
           - zh-Hans
           - en
-        CFBundleShortVersionString: "1.0.15"
-        CFBundleVersion: "15"
+        CFBundleShortVersionString: "1.0.16"
+        CFBundleVersion: "16"
         # 分享扩展打开主 App 导入内容（musebridge://share）。
         CFBundleURLTypes:
           - CFBundleURLName: com.dong.musebridge
@@ -56,8 +56,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dong.musebridge
-        MARKETING_VERSION: "1.0.15"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "1.0.16"
+        CURRENT_PROJECT_VERSION: "16"
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         SWIFT_VERSION: "5.0"
@@ -82,8 +82,8 @@ targets:
       properties:
         CFBundleDisplayName: Muse
         CFBundleDevelopmentRegion: zh-Hans
-        CFBundleShortVersionString: "1.0.15"
-        CFBundleVersion: "15"
+        CFBundleShortVersionString: "1.0.16"
+        CFBundleVersion: "16"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
@@ -95,8 +95,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dong.musebridge.share
-        MARKETING_VERSION: "1.0.15"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "1.0.16"
+        CURRENT_PROJECT_VERSION: "16"
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         SWIFT_VERSION: "5.0"
