@@ -427,7 +427,9 @@ struct ChatView: View {
                                 ? Color.red.opacity(0.18)
                                 : Color.white.opacity(0.10)))
                         .overlay(Circle().strokeBorder(
-                            voice.isRecording ? Color.red.opacity(0.7) : Theme.glassStroke,
+                            voice.isRecording
+                                ? AnyShapeStyle(Color.red.opacity(0.7))
+                                : AnyShapeStyle(Theme.glassStroke),
                             lineWidth: 1))
                 }
                 .accessibilityLabel(voice.isRecording ? "停止语音输入" : "语音输入")
