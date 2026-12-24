@@ -524,8 +524,9 @@ struct ChatView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     proxy.scrollTo(highlightId, anchor: .center)
                 }
-                // 定位标记停留 6 秒再慢慢淡掉，恢复正常跟随滚动。
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                // 定位标记停留 3 秒再慢慢淡掉，恢复正常跟随滚动
+                // （v1.0.20：6 秒太久，看着像一直挂着个框）。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                     if state.highlightMessageId == highlightId {
                         withAnimation(.easeOut(duration: 0.8)) {
                             state.highlightMessageId = nil
@@ -843,13 +844,11 @@ struct MessageRow: View, Equatable {
             }
         }
         .padding(.vertical, 4)
-        // 定位标记只用一层柔和的粉橙底色，不再画红框
-        // （v1.0.17 真机反馈：红框像报错、过一下就消失）。
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .circular)
-                .fill(isHighlighted
-                    ? Color.brandPink.opacity(0.16)
-                    : Color.clear))
+        // 定位标记不再给整行铺底色：v1.0.18 的粉橙底铺满整行宽度，
+        // 在深色背景上看着是一大块深红框（v1.0.19 真机反馈：
+        // 「所有信息都有这个红色的框，等会又消失了」）。
+        // v1.0.20 改为只在气泡本身描一圈柔和亮边（见 bubble/progressRow），
+        // 不铺底、不占整行。
         .animation(.easeInOut(duration: 0.45), value: isHighlighted)
     }
 
@@ -882,6 +881,10 @@ struct MessageRow: View, Equatable {
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .cheapGlass(cornerRadius: 16)
+        .overlay(
+            GlassShape(cornerRadius: 16)
+                .strokeBorder(Color.brandPink.opacity(isHighlighted ? 0.85 : 0),
+                              lineWidth: 2))
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
@@ -993,7 +996,9 @@ struct MessageRow: View, Equatable {
                         .fill(Theme.brandGradient))
                 .overlay(
                     GlassShape(cornerRadius: 20)
-                        .strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+                        .strokeBorder(
+                            Color.white.opacity(isHighlighted ? 0.95 : 0.35),
+                            lineWidth: isHighlighted ? 2 : 1))
                 .onTapGesture {
                     // 纯文字失败时点气泡重试；带附件时附件自己处理点按（预览/打开），
                     // 失败重试走下方状态行，避免点图片预览被重试抢走。
@@ -1006,6 +1011,11 @@ struct MessageRow: View, Equatable {
             // XS Max 上翻动会掉帧；改半透明底+细亮边，观感接近、便宜得多。
             content
                 .cheapGlass(cornerRadius: 22)
+                .overlay(
+                    GlassShape(cornerRadius: 22)
+                        .strokeBorder(
+                            Color.brandPink.opacity(isHighlighted ? 0.85 : 0),
+                            lineWidth: 2))
         }
     }
 

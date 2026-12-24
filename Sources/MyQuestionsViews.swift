@@ -118,7 +118,9 @@ struct QuestionRailView: View {
                         }
                 )
             }
-            .frame(width: 28)
+            // 触摸区收窄到 20pt（圆点仍居中）：贴右边缘滚动时
+            // 手指不容易误触圆点轨触发定位（v1.0.20）。
+            .frame(width: 20)
             .frame(maxHeight: .infinity)
         }
         .padding(.vertical, 10)
