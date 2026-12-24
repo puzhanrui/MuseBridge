@@ -686,21 +686,23 @@ enum MarkdownParser {
         let matches = detector.matches(
             in: text, range: NSRange(location: 0, length: (text as NSString).length))
         for match in matches {
-            guard let url = match.url, match.range.location < result.length else {
+            guard match.range.location < result.length,
+                  let link = LinkDetection.trimmedLink(
+                    in: text as NSString, matchRange: match.range) else {
                 continue
             }
-            if result.attribute(.link, at: match.range.location, effectiveRange: nil) != nil {
+            if result.attribute(.link, at: link.range.location, effectiveRange: nil) != nil {
                 continue
             }
-            if result.attribute(.backgroundColor, at: match.range.location,
+            if result.attribute(.backgroundColor, at: link.range.location,
                                 effectiveRange: nil) != nil {
                 continue
             }
             result.addAttributes([
-                .link: url,
+                .link: link.url,
                 .foregroundColor: UIColor.systemCyan,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
-            ], range: match.range)
+            ], range: link.range)
         }
     }
 }

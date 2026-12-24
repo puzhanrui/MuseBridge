@@ -1431,7 +1431,13 @@ struct SelectableLinkText: View {
     var body: some View {
         let size = measuredSize
         SelectableTextView(
-            attributedText: attributedText, measuredSize: size, onCopy: onCopy)
+            attributedText: attributedText, measuredSize: size,
+            // 用户气泡是粉橙渐变，链接用白色+下划线才看得清；
+            // 助手深色气泡用青色。颜色必须经 linkTextAttributes
+            // 给 UITextView，只写进富文本会被它忽略（v1.0.18
+            // 真机上链接被 tintColor 染成品牌粉、粉上加粉看不见）。
+            linkColor: isUser ? .white : .systemCyan,
+            onCopy: onCopy)
             .frame(width: size.width, height: size.height)
     }
 
@@ -1454,12 +1460,13 @@ struct SelectableLinkText: View {
         let matches = detector.matches(
             in: text, range: NSRange(location: 0, length: nsText.length))
         for match in matches {
-            guard let url = match.url else { continue }
+            guard let link = LinkDetection.trimmedLink(
+                in: nsText, matchRange: match.range) else { continue }
             result.addAttributes([
-                .link: url,
-                .foregroundColor: isUser ? UIColor.systemYellow : UIColor.systemCyan,
+                .link: link.url,
+                .foregroundColor: isUser ? UIColor.white : UIColor.systemCyan,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
-            ], range: match.range)
+            ], range: link.range)
         }
         return result
     }
@@ -1476,11 +1483,69 @@ struct SelectableLinkText: View {
     }
 }
 
+/// 裸网址范围修正：NSDataDetector 会把紧跟网址、中间没空格的
+/// 中文也吞进链接（如「https://x.xyz/lx/你看看」整段成链接），
+/// 点开是错地址、整段还被染成链接色。截到第一个非 ASCII
+/// 网址字符处，再去掉尾随标点。
+enum LinkDetection {
+    static func trimmedLink(
+        in text: NSString, matchRange: NSRange
+    ) -> (range: NSRange, url: URL)? {
+        var length = 0
+        while length < matchRange.length {
+            let unit = text.character(at: matchRange.location + length)
+            // 只认 ASCII 可见字符，且排除网址里不会出现的符号
+            guard unit >= 0x21, unit <= 0x7E,
+                  !"<>\"{}|\\^`".unicodeScalars
+                    .contains(UnicodeScalar(UInt32(unit))!) else { break }
+            length += 1
+        }
+        // 去掉尾随句读标点；右括号只有不配平时才去掉
+        while length > 0 {
+            let last = text.character(
+                at: matchRange.location + length - 1)
+            guard let scalar = UnicodeScalar(UInt32(last)) else { break }
+            if ".,;:!?'\u{2026}".unicodeScalars.contains(scalar) {
+                length -= 1
+                continue
+            }
+            let pairs: [(UInt16, UInt16)] = [
+                (0x28, 0x29), (0x5B, 0x5D), (0x7B, 0x7D),
+            ]
+            if let pair = pairs.first(where: { $0.1 == last }) {
+                var opens = 0
+                var closes = 0
+                for offset in 0..<length {
+                    let unit = text.character(
+                        at: matchRange.location + offset)
+                    if unit == pair.0 { opens += 1 }
+                    if unit == pair.1 { closes += 1 }
+                }
+                if closes > opens {
+                    length -= 1
+                    continue
+                }
+            }
+            break
+        }
+        guard length > 0 else { return nil }
+        let range = NSRange(location: matchRange.location, length: length)
+        guard let url = URL(string: text.substring(with: range)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" || scheme == "mailto"
+        else { return nil }
+        return (range, url)
+    }
+}
+
 /// 不可编辑、可选择的 UITextView 桥接：长按出系统菜单（中文），
 /// 复制走系统剪贴板；点链接打开浏览器。
 struct SelectableTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
     let measuredSize: CGSize
+    /// 链接颜色：UITextView 渲染链接只认 linkTextAttributes，
+    /// 富文本里的 foregroundColor 对链接范围无效。
+    var linkColor: UIColor = .systemCyan
     var onCopy: ((Int) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -1510,6 +1575,10 @@ struct SelectableTextView: UIViewRepresentable {
             width: measuredSize.width, height: .greatestFiniteMagnitude)
         textView.clipsToBounds = true
         textView.tintColor = UIColor(Color.brandPink)
+        textView.linkTextAttributes = [
+            .foregroundColor: linkColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
         textView.setContentHuggingPriority(.defaultLow, for: .horizontal)
         textView.setContentHuggingPriority(.defaultLow, for: .vertical)
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1519,6 +1588,10 @@ struct SelectableTextView: UIViewRepresentable {
 
     func updateUIView(_ textView: CopyLoggingTextView, context: Context) {
         textView.onCopy = onCopy
+        textView.linkTextAttributes = [
+            .foregroundColor: linkColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
         if textView.measuredSize != measuredSize {
             textView.measuredSize = measuredSize
             textView.textContainer.size = CGSize(
