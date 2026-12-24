@@ -32,7 +32,7 @@ targets:
           - zh-Hans
           - en
         CFBundleShortVersionString: "1.0.20"
-        CFBundleVersion: "17"
+        CFBundleVersion: "20"
         # 分享扩展打开主 App 导入内容（musebridge://share）。
         CFBundleURLTypes:
           - CFBundleURLName: com.dong.musebridge
@@ -83,7 +83,7 @@ targets:
         CFBundleDisplayName: Muse
         CFBundleDevelopmentRegion: zh-Hans
         CFBundleShortVersionString: "1.0.20"
-        CFBundleVersion: "17"
+        CFBundleVersion: "20"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
