@@ -1,0 +1,275 @@
+import SwiftUI
+
+// 任务看板 + 实时干活状态（v1.0.21，dong 选的 1B+2A+2B）：
+// - 1B 独立看板页：进行中 / 等你确认 / 已完成三组任务卡，点卡跳到对应话题。
+// - 2A 话题列表状态行：每个话题显示干活中/等你确认/干完了/空闲 + 一句详情。
+// - 2B 聊天页顶部状态条：当前话题在干活/等确认/刚干完时出现，点按开看板。
+// 状态由中继计算（进行中任务 > 待处理消息 > 等确认任务 > 刚完成 > 空闲），
+// App 只呈现，不自己猜。看板页/话题页打开期间每 5 秒自动刷新。
+
+/// 话题干活状态的呈现（颜色/文案），话题行与状态条共用。
+struct WorkPresentation {
+    var state: String          // doing / waiting / done / idle
+    var color: Color
+    var label: String          // 状态行短文案：干活中/等你确认/干完了/空闲
+    var barTitle: String       // 状态条标题
+    var detail: String
+
+    init(topic: RelayTopic?) {
+        state = topic?.workState ?? "idle"
+        detail = (topic?.workDetail ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        switch state {
+        case "doing":
+            color = .brandOrange
+            label = "干活中"
+            barTitle = "Muse 正在干活"
+        case "waiting":
+            color = Color(red: 1.0, green: 0.80, blue: 0.25)
+            label = "等你确认"
+            barTitle = "等你确认"
+        case "done":
+            color = Color(red: 0.35, green: 0.90, blue: 0.55)
+            label = "干完了"
+            barTitle = "干完了，等你验证"
+        default:
+            state = "idle"
+            color = .white.opacity(0.45)
+            label = "空闲"
+            barTitle = ""
+        }
+    }
+
+    var isActive: Bool { state != "idle" }
+
+    /// 状态行文案：「干活中 · 正在打包 R156…」/「空闲」。
+    var lineText: String {
+        detail.isEmpty ? label : "\(label) · \(detail)"
+    }
+}
+
+func elapsedText(since timestamp: Double?) -> String? {
+    guard let timestamp = timestamp else { return nil }
+    let seconds = Date().timeIntervalSince1970 - timestamp
+    guard seconds >= 60 else { return "刚开始" }
+    let minutes = Int(seconds / 60)
+    if minutes < 60 { return "已用 \(minutes) 分钟" }
+    return "已用 \(minutes / 60) 小时 \(minutes % 60) 分钟"
+}
+
+// MARK: - 2B 聊天页顶部状态条
+
+struct WorkStatusBar: View {
+    var topic: RelayTopic?
+    var onTap: () -> Void
+
+    var body: some View {
+        let work = WorkPresentation(topic: topic)
+        if work.isActive {
+            Button(action: onTap) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(work.color)
+                        .frame(width: 12, height: 12)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(work.barTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text(detailText(work))
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.65))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if work.state == "doing" {
+                        ProgressView()
+                            .progressViewStyle(
+                                CircularProgressViewStyle(tint: .brandPink))
+                            .scaleEffect(0.8)
+                    } else {
+                        Image(systemName: work.state == "done"
+                              ? "checkmark.circle.fill" : "hand.raised.fill")
+                            .font(.system(size: 16))
+                            .foregroundColor(work.color)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    GlassShape(cornerRadius: 18)
+                        .fill(work.color.opacity(0.14)))
+                .overlay(
+                    GlassShape(cornerRadius: 18)
+                        .strokeBorder(work.color.opacity(0.75), lineWidth: 1))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .accessibilityLabel("\(work.barTitle)，\(work.detail)，点按打开任务看板")
+        }
+    }
+
+    private func detailText(_ work: WorkPresentation) -> String {
+        var parts: [String] = []
+        if !work.detail.isEmpty { parts.append(work.detail) }
+        if work.state == "doing", let elapsed = elapsedText(since: topic?.workSince) {
+            parts.append(elapsed)
+        }
+        return parts.isEmpty ? "点按看任务看板" : parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - 1B 独立任务看板页
+
+struct TaskBoardView: View {
+    @EnvironmentObject private var state: AppState
+    @Environment(\.presentationMode) private var presentationMode
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                GlowBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if state.tasks.isEmpty {
+                            emptyState
+                        } else {
+                            section(status: "doing", title: "进行中",
+                                    color: .brandOrange)
+                            section(status: "waiting", title: "等你确认",
+                                    color: Color(red: 1.0, green: 0.80, blue: 0.25))
+                            section(status: "done", title: "已完成",
+                                    color: Color(red: 0.35, green: 0.90, blue: 0.55))
+                        }
+                        Text("我干长活时会自动上看板，进度实时更新；点任务卡跳到对应话题。")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.5))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                }
+            }
+            .background(Color.pageBase.ignoresSafeArea())
+            .navigationTitle("任务")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        Task { await state.refreshWorkState() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .foregroundColor(.brandPink)
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") {
+                        presentationMode.wrappedValue.dismiss()
+                    }
+                    .foregroundColor(.brandPink)
+                }
+            }
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+        .preferredColorScheme(.dark)
+        .onAppear {
+            state.log("task_board_open", "doing=\(state.doingTaskCount)")
+        }
+        .task {
+            // 打开期间每 5 秒自动刷新，不用下拉。
+            while !Task.isCancelled {
+                await state.refreshWorkState()
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("现在没有任务")
+                .font(.headline)
+                .foregroundColor(.white)
+            Text("给我派个长活（打包、查日志、做新功能），任务卡会出现在这里，做到哪一步一眼能看清。")
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.65))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glass(cornerRadius: 20)
+    }
+
+    @ViewBuilder
+    private func section(status: String, title: String, color: Color) -> some View {
+        let items = state.tasks(withStatus: status)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundColor(color)
+                    Text("\(items.count)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white.opacity(0.6))
+                }
+                ForEach(items) { task in
+                    taskCard(task, color: color)
+                }
+            }
+        }
+    }
+
+    private func taskCard(_ task: RelayTask, color: Color) -> some View {
+        Button {
+            state.switchTopic(to: task.topicId)
+            presentationMode.wrappedValue.dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 14, height: 14)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(task.title)
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(subtitle(for: task))
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.6))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(task.statusLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(color)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .overlay(Capsule().strokeBorder(color.opacity(0.8), lineWidth: 1))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glass(cornerRadius: 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+
+    private func subtitle(for task: RelayTask) -> String {
+        var parts = [state.topicName(for: task.topicId)]
+        let detail = task.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !detail.isEmpty { parts.append(detail) }
+        parts.append(TopicsView.timeText(task.updatedAt))
+        return parts.joined(separator: " · ")
+    }
+}

@@ -128,6 +128,14 @@ struct RelayClient {
             path: "/topics/\(topicId)", method: "DELETE", token: token)
     }
 
+    /// 任务看板全量（进行中/等确认在前，已完成按最近更新）。
+    func fetchTasks(token: String) async throws -> [RelayTask] {
+        let response: TaskListResponse = try await request(
+            path: "/tasks", method: "GET", token: token,
+            timeoutInterval: 10)
+        return response.tasks
+    }
+
     /// 全文搜索（所有话题，倒序）。关键词只发给中继，不记远程日志。
     func search(token: String, query: String) async throws -> [RelayMessage] {
         let items = [URLQueryItem(name: "q", value: query)]

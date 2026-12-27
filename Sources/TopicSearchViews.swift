@@ -73,7 +73,15 @@ struct TopicsView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .preferredColorScheme(.dark)
-        .task { await reload() }
+        .task {
+            // 打开期间每 5 秒自动刷新话题干活状态，不用下拉。
+            await reload()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if Task.isCancelled { break }
+                await state.refreshWorkState()
+            }
+        }
         .sheet(item: $renamingTopic) { topic in
             renameSheet(topic)
         }
@@ -118,9 +126,26 @@ struct TopicsView: View {
                             .lineLimit(1)
                     }
                 }
+                // 2A 状态行：干活中/等你确认/干完了/空闲 + 一句详情，
+                // 状态由中继算（任务+消息），这里只呈现。
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(WorkPresentation(topic: topic).color)
+                        .frame(width: 7, height: 7)
+                    Text(WorkPresentation(topic: topic).lineText)
+                        .font(.caption.weight(
+                            WorkPresentation(topic: topic).isActive
+                                ? .semibold : .regular))
+                        .foregroundColor(
+                            WorkPresentation(topic: topic).isActive
+                                ? WorkPresentation(topic: topic).color
+                                : .white.opacity(0.55))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 Text(subtitle(for: topic))
-                    .font(.caption)
-                    .foregroundColor(.white.opacity(0.55))
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.45))
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

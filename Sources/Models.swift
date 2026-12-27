@@ -232,6 +232,11 @@ struct RelayTopic: Codable, Identifiable, Equatable {
     var updatedAt: Double
     var messageCount: Int
     var lastMessageAt: Double?
+    // v1.0.21 实时干活状态（中继 v4 计算）：doing/waiting/done/idle。
+    // 旧中继没有这三个字段，全部可选，缺失按空闲显示，不解码失败。
+    var workState: String? = nil
+    var workDetail: String? = nil
+    var workSince: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -240,6 +245,9 @@ struct RelayTopic: Codable, Identifiable, Equatable {
         case updatedAt = "updated_at"
         case messageCount = "message_count"
         case lastMessageAt = "last_message_at"
+        case workState = "work_state"
+        case workDetail = "work_detail"
+        case workSince = "work_since"
     }
 
     var isMain: Bool { id == 1 }
@@ -256,6 +264,45 @@ struct TopicListResponse: Decodable {
 
 struct TopicResponse: Decodable {
     var topic: RelayTopic
+}
+
+// MARK: - 任务看板（v1.0.21，中继 v4）
+
+/// Muse 干长活时在中继建的任务卡：doing 进行中 / waiting 等你确认 /
+/// done 已完成。progress 进度会自动同步到进行中任务的 detail。
+struct RelayTask: Decodable, Identifiable, Equatable {
+    var id: Int
+    var topicId: Int
+    var topicName: String?
+    var title: String
+    var detail: String
+    var status: String
+    var createdAt: Double
+    var updatedAt: Double
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case topicId = "topic_id"
+        case topicName = "topic_name"
+        case title
+        case detail
+        case status
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+
+    var statusLabel: String {
+        switch status {
+        case "doing": return "干活中"
+        case "waiting": return "等确认"
+        case "done": return "完成"
+        default: return status
+        }
+    }
+}
+
+struct TaskListResponse: Decodable {
+    var tasks: [RelayTask]
 }
 
 struct OkResponse: Decodable {

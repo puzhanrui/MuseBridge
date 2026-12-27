@@ -30,6 +30,8 @@ final class AppState: ObservableObject {
     /// 当前话题的消息（界面只显示这一份）；各话题消息在 buckets 里隔离存放。
     @Published private(set) var messages: [RelayMessage] = []
     @Published private(set) var topics: [RelayTopic] = []
+    /// 任务看板（v1.0.21）：Muse 长任务的任务卡，话题状态行/状态条共用。
+    @Published private(set) var tasks: [RelayTask] = []
     @Published private(set) var currentTopicId: Int
     /// 搜索跳转要定位高亮的消息 id；聊天页滚动到它并短暂高亮后清掉。
     @Published var highlightMessageId: Int?
@@ -194,7 +196,7 @@ final class AppState: ObservableObject {
         }
         connectionState = .connecting
         Task { try? await client.heartbeat(token: token) }
-        await refreshTopics()
+        await refreshWorkState()
         await loadHistory(topicId: currentTopicId)
         startPolling()
     }
@@ -224,6 +226,7 @@ final class AppState: ObservableObject {
         isPaired = false
         messages = []
         topics = []
+        tasks = []
         buckets = [:]
         currentTopicId = 1
         highlightMessageId = nil
@@ -316,6 +319,9 @@ final class AppState: ObservableObject {
                 connectionState = .connected
                 backoffSeconds = 2
                 await syncRecentStatuses(topicId: topicId)
+                // 话题干活状态/任务看板跟长轮询一起刷新（progress 到达
+                // 会唤醒 poll，这里顺带把状态条和看板更新到最新）。
+                await refreshWorkState()
             } catch let error as RelayError where error.isUnauthorized {
                 handleUnauthorized()
                 break
@@ -383,6 +389,8 @@ final class AppState: ObservableObject {
             log("send_text_ok", "topic=\(temp.topicId) len=\(temp.text.count)")
             merge([saved], topicId: temp.topicId)
             connectionState = .connected
+            // 刚发出的消息让话题变「干活中」，状态条立刻出现不用等轮询。
+            Task { await refreshWorkState() }
             return true
         } catch let error as RelayError where error.isUnauthorized {
             handleUnauthorized()
@@ -677,6 +685,32 @@ final class AppState: ObservableObject {
         } catch {
             log("topics_fail", "\(error)", level: "error")
         }
+    }
+
+    /// 任务看板 + 话题干活状态一起刷新（看板页/话题页打开时每 5 秒调）。
+    func refreshWorkState() async {
+        await refreshTopics()
+        await refreshTasks()
+    }
+
+    func refreshTasks() async {
+        guard let token = deviceToken else { return }
+        do {
+            tasks = try await client.fetchTasks(token: token)
+        } catch let error as RelayError where error.isUnauthorized {
+            handleUnauthorized()
+        } catch {
+            // 旧中继没有 /tasks 或网络抖动：保留旧看板，不打扰聊天。
+            log("tasks_fail", "\(error)", level: "error")
+        }
+    }
+
+    var doingTaskCount: Int {
+        tasks.filter { $0.status == "doing" }.count
+    }
+
+    func tasks(withStatus status: String) -> [RelayTask] {
+        tasks.filter { $0.status == status }
     }
 
     /// 切换话题：先上缓存、持久化、重启长轮询，再拉该话题历史。

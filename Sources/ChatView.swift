@@ -78,6 +78,7 @@ struct ChatView: View {
     enum ActiveSheet: Identifiable {
         case settings
         case topics
+        case tasks
         case search
         case photoPicker
         case documentPicker
@@ -88,6 +89,7 @@ struct ChatView: View {
             switch self {
             case .settings: return "settings"
             case .topics: return "topics"
+            case .tasks: return "tasks"
             case .search: return "search"
             case .photoPicker: return "photoPicker"
             case .documentPicker: return "documentPicker"
@@ -120,6 +122,12 @@ struct ChatView: View {
             GlowBackground()
             VStack(spacing: 0) {
                 header
+                // 2B 顶部状态条：当前话题干活中/等确认/刚干完时出现，
+                // 空闲时不占地方；点按打开任务看板。
+                WorkStatusBar(topic: state.currentTopic) {
+                    inputFocused = false
+                    activeSheet = .tasks
+                }
                 if let notice = state.notice {
                     noticeBanner(notice)
                 }
@@ -238,6 +246,9 @@ struct ChatView: View {
         case .topics:
             TopicsView()
                 .environmentObject(state)
+        case .tasks:
+            TaskBoardView()
+                .environmentObject(state)
         case .search:
             SearchView()
                 .environmentObject(state)
@@ -331,6 +342,29 @@ struct ChatView: View {
                 }
                 .accessibilityLabel("搜索消息")
                 Spacer()
+                // 任务看板入口：有进行中任务时带数量角标。
+                Button {
+                    inputFocused = false
+                    activeSheet = .tasks
+                } label: {
+                    Image(systemName: "list.bullet.rectangle")
+                        .font(.system(size: 19))
+                        .foregroundColor(.white)
+                        .frame(width: 46, height: 46)
+                        .glassCircle()
+                        .overlay(
+                            Group {
+                                if state.doingTaskCount > 0 {
+                                    Text("\(state.doingTaskCount)")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundColor(.white)
+                                        .frame(minWidth: 18, minHeight: 18)
+                                        .background(Circle().fill(Color.brandPink))
+                                        .offset(x: 16, y: -16)
+                                }
+                            })
+                }
+                .accessibilityLabel("任务看板")
                 Button {
                     activeSheet = .settings
                 } label: {

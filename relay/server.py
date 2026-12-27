@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MuseBridge 中继服务（契约 v3，见 ../API-CONTRACT.md）。
+"""MuseBridge 中继服务（契约 v4，见 ../API-CONTRACT.md）。
 
 Python 标准库 only：http.server.ThreadingHTTPServer + sqlite3。
 监听 127.0.0.1，端口/DB 路径/admin token 从环境变量读：
@@ -16,7 +16,10 @@ GET /search 关键词搜索、GET /device/status 设备状态、附件占用统�
 手动清理旧附件（GET/POST /device/storage[/cleanup]，消息保留、附件
 标记 deleted、下载 410）；并入 App 远程
 日志（app_logs 表、POST /logs、GET /admin/logs，原在 app/relay 副本
-部署、relay 副本缺失，合并防部署回退）。迁移只增表/增列，现有配对
+部署、relay 副本缺失，合并防部署回退）。v4 新增：任务看板（tasks 表，
+管理端建/更新任务，设备端 GET /tasks 拉看板；话题列表带 work_state/
+work_detail/work_since，由进行中任务、待处理消息、等确认任务自动算出，
+App 话题列表状态行与聊天页顶部状态条共用）。迁移只增表/增列，现有配对
 与历史原样保留。
 
 安全约定：
@@ -69,6 +72,11 @@ TOPIC_MAX = 50            # 话题数上限（含主对话）
 SEARCH_Q_LIMIT = 100      # 搜索关键词清洗后截断到 100 字符
 SEARCH_LIMIT = 100        # 搜索结果上限条数
 STORAGE_OLD_DAYS = 30     # storage 统计里 old 指超过 30 天的附件
+TASK_TITLE_LIMIT = 80     # 任务标题清洗后截断
+TASK_DETAIL_LIMIT = 200   # 任务详情清洗后截断
+TASK_STATUSES = ("doing", "waiting", "done")  # 进行中/等你确认/已完成
+TASK_STALE_SECONDS = 2 * 3600  # doing 任务超 2 小时没更新视为可能卡住
+TASK_DONE_SHOW_SECONDS = 24 * 3600  # done 任务 24 小时内话题状态显示「干完了」
 CLEANUP_MIN_DAYS = 7      # 手动清理 days 下限（防误删近期附件）
 GLOBAL_RATE = (120, 60)   # 单 IP 120/分钟
 PAIR_RATE = (10, 3600)    # /pair/start 单 IP 10/小时
@@ -182,6 +190,17 @@ class Store:
                     message TEXT NOT NULL DEFAULT '',
                     created_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    topic_id INTEGER NOT NULL DEFAULT 1 REFERENCES topics(id),
+                    title TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'doing',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_tasks_topic_status
+                    ON tasks(topic_id, status, updated_at);
                 CREATE TABLE IF NOT EXISTS meta (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -242,14 +261,30 @@ class Store:
         发一次 progress 就不会被误回收。返回回收条数。"""
         now = time.time() if now is None else now
         with self.lock:
+            # 已有正式回复（progress 不算）的用户消息永不回收、永不重投：
+            # 状态若还停在 delivered/processing（长任务被回收后另一 worker
+            # 已回复等竞态），直接治愈为 replied。
+            healed = self.db.execute(
+                "UPDATE messages SET status='replied', updated_at=? "
+                "WHERE role='user' AND status IN ('delivered','processing') "
+                "AND EXISTS (SELECT 1 FROM messages r WHERE r.in_reply_to=messages.id "
+                "AND r.role='assistant' AND r.type!='progress')",
+                (now,),
+            )
+            if healed.rowcount:
+                log(f"healed {healed.rowcount} already-replied message(s)")
             cur = self.db.execute(
                 "UPDATE messages SET status='delivered', updated_at=? "
-                "WHERE role='user' AND status='processing' AND updated_at < ?",
+                "WHERE role='user' AND status='processing' AND updated_at < ? "
+                "AND NOT EXISTS (SELECT 1 FROM messages r "
+                "WHERE r.in_reply_to=messages.id AND r.role='assistant' "
+                "AND r.type!='progress')",
                 (now, now - PROCESSING_TTL),
             )
             self.db.commit()
             if cur.rowcount:
                 log(f"reclaimed {cur.rowcount} stale processing message(s)")
+            if cur.rowcount or healed.rowcount:
                 self.bump_version()
             return cur.rowcount
 
@@ -483,8 +518,8 @@ def parse_topic_id_value(value):
     return value
 
 
-def topic_dict(row):
-    return {
+def topic_dict(row, work=None):
+    result = {
         "id": row["id"],
         "name": row["name"],
         "created_at": row["created_at"],
@@ -492,6 +527,112 @@ def topic_dict(row):
         "message_count": row["message_count"],
         "last_message_at": row["last_message_at"],
     }
+    if work is not None:
+        result["work_state"] = work["state"]
+        result["work_detail"] = work["detail"]
+        result["work_since"] = work["since"]
+    return result
+
+
+def _short_detail(text, limit=90):
+    line = (text or "").strip().splitlines()[0].strip() if (text or "").strip() else ""
+    return line[:limit]
+
+
+def work_state_for_topic(topic_id, device_id):
+    """话题实时干活状态（v4）：doing/waiting/done/idle + 一句详情 + 起始时间。
+
+    优先级：进行中任务 > 待处理用户消息（delivered/processing，详情取
+    最新 progress）> 等确认任务 > 24 小时内刚完成的任务 > 空闲。
+    doing 任务超 2 小时没更新不再报「干活中」，改报等确认并说明可能卡住，
+    免得 worker 死了界面还一直显示在干活。调用方须持锁（RLock 可重入）。
+    """
+    now = time.time()
+    db = STORE.db
+    doing = db.execute(
+        "SELECT * FROM tasks WHERE topic_id=? AND status='doing' "
+        "ORDER BY updated_at DESC LIMIT 1", (topic_id,)).fetchone()
+    if doing is not None:
+        if now - doing["updated_at"] <= TASK_STALE_SECONDS:
+            return {"state": "doing",
+                    "detail": _short_detail(doing["detail"]) or doing["title"],
+                    "since": doing["created_at"]}
+        return {"state": "waiting",
+                "detail": f"任务长时间没更新，可能卡住了：{doing['title']}",
+                "since": doing["created_at"]}
+    pending = db.execute(
+        "SELECT * FROM messages WHERE topic_id=? AND role='user' "
+        "AND status IN ('delivered','processing') "
+        "AND (device_id IS NULL OR device_id=?) "
+        "ORDER BY id DESC LIMIT 1", (topic_id, device_id)).fetchone()
+    if pending is not None:
+        progress = db.execute(
+            "SELECT text FROM messages WHERE in_reply_to=? "
+            "AND role='assistant' AND type='progress' "
+            "ORDER BY id DESC LIMIT 1", (pending["id"],)).fetchone()
+        if progress is not None and progress["text"].strip():
+            detail = _short_detail(progress["text"])
+        elif pending["status"] == "processing":
+            detail = "正在处理你的消息"
+        else:
+            detail = "消息已送达，排队等处理"
+        return {"state": "doing", "detail": detail,
+                "since": pending["created_at"]}
+    waiting = db.execute(
+        "SELECT * FROM tasks WHERE topic_id=? AND status='waiting' "
+        "ORDER BY updated_at DESC LIMIT 1", (topic_id,)).fetchone()
+    if waiting is not None:
+        return {"state": "waiting",
+                "detail": _short_detail(waiting["detail"]) or waiting["title"],
+                "since": waiting["created_at"]}
+    done = db.execute(
+        "SELECT * FROM tasks WHERE topic_id=? AND status='done' "
+        "AND updated_at>=? ORDER BY updated_at DESC LIMIT 1",
+        (topic_id, now - TASK_DONE_SHOW_SECONDS)).fetchone()
+    if done is not None:
+        return {"state": "done",
+                "detail": _short_detail(done["detail"]) or done["title"],
+                "since": done["created_at"]}
+    return {"state": "idle", "detail": "", "since": None}
+
+
+def task_dict(row):
+    return {
+        "id": row["id"],
+        "topic_id": row["topic_id"],
+        "topic_name": row["topic_name"],
+        "title": row["title"],
+        "detail": row["detail"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def fetch_tasks():
+    """看板全量：进行中/等确认在前，已完成按最近更新，最多 100 条。须持锁。"""
+    rows = STORE.db.execute(
+        "SELECT tasks.*, topics.name AS topic_name FROM tasks "
+        "LEFT JOIN topics ON topics.id=tasks.topic_id "
+        "ORDER BY CASE tasks.status WHEN 'doing' THEN 0 "
+        "WHEN 'waiting' THEN 1 ELSE 2 END, tasks.updated_at DESC "
+        "LIMIT 100").fetchall()
+    return [task_dict(r) for r in rows]
+
+
+def clean_task_text(body, field, limit, required=False):
+    value = body.get(field)
+    if value is None:
+        if required:
+            raise bad(f"{field} 不能为空")
+        return None
+    if not isinstance(value, str):
+        raise bad(f"{field} 须为字符串")
+    value = "".join(ch for ch in value if ord(ch) >= 32 and ord(ch) != 127)
+    value = value.strip()[:limit].strip()
+    if required and not value:
+        raise bad(f"{field} 不能为空")
+    return value
 
 
 # 话题列表/单个话题的统一查询：message_count 与 last_message_at 只统计
@@ -509,7 +650,9 @@ def fetch_topic(device_id, topic_id):
     row = STORE.db.execute(
         _TOPIC_SELECT + "WHERE t.id=? GROUP BY t.id", (device_id, topic_id)
     ).fetchone()
-    return topic_dict(row) if row else None
+    if row is None:
+        return None
+    return topic_dict(row, work_state_for_topic(topic_id, device_id))
 
 
 def topic_exists(topic_id):
@@ -525,7 +668,7 @@ def touch_topic(topic_id, now):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "muse-relay/3"
+    server_version = "muse-relay/4"
     protocol_version = "HTTP/1.1"
 
     # ---- 基础 ----
@@ -711,12 +854,16 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/device/status"): lambda: self.h_device_status(),
             ("GET", "/device/storage"): lambda: self.h_device_storage(),
             ("POST", "/device/storage/cleanup"): lambda: self.h_storage_cleanup(),
+            ("GET", "/tasks"): lambda: self.h_list_tasks(admin=False),
+            ("GET", "/admin/tasks"): lambda: self.h_list_tasks(admin=True),
+            ("POST", "/admin/tasks"): lambda: self.h_admin_create_task(),
             ("POST", "/logs"): lambda: self.h_post_log(),
             ("GET", "/admin/logs"): lambda: self.h_admin_logs(query),
         }
         # 带 id 的下载端点：/attachments/{id}、/admin/attachments/{id}
         attach_match = re.fullmatch(r"/(admin/)?attachments/([^/]+)", path)
         topic_match = re.fullmatch(r"/topics/([0-9]+)", path)
+        task_match = re.fullmatch(r"/admin/tasks/([0-9]+)", path)
         try:
             if not LIMITER.allow(("global", self.client_ip()), *GLOBAL_RATE):
                 raise ApiError(429, "rate_limited", "请求过于频繁，请稍后再试")
@@ -729,6 +876,11 @@ class Handler(BaseHTTPRequestHandler):
                     handler = lambda: self.h_delete_topic(topic_id)
                 else:
                     raise ApiError(405, "method_not_allowed", "方法不允许")
+            if handler is None and task_match is not None:
+                if method != "POST":
+                    raise ApiError(405, "method_not_allowed", "方法不允许")
+                task_id = int(task_match.group(1))
+                handler = lambda: self.h_admin_update_task(task_id)
             if handler is None and attach_match is not None:
                 if method != "GET":
                     raise ApiError(405, "method_not_allowed", "方法不允许")
@@ -1147,7 +1299,8 @@ class Handler(BaseHTTPRequestHandler):
                   "COALESCE(MAX(m.created_at), t.updated_at) DESC, t.id DESC",
                 (device["id"],),
             ).fetchall()
-            topics = [topic_dict(r) for r in rows]
+            topics = [topic_dict(r, work_state_for_topic(r["id"], device["id"]))
+                      for r in rows]
         self.send_json(200, {"topics": topics}, note=f"topics={len(topics)}")
 
     def h_create_topic(self):
@@ -1206,6 +1359,8 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.db.execute(
                     "UPDATE messages SET in_reply_to=NULL WHERE in_reply_to IN "
                     "(SELECT id FROM messages WHERE topic_id=?)", (topic_id,))
+                STORE.db.execute(
+                    "DELETE FROM tasks WHERE topic_id=?", (topic_id,))
                 cur = STORE.db.execute(
                     "DELETE FROM messages WHERE topic_id=?", (topic_id,))
                 deleted = cur.rowcount
@@ -1224,6 +1379,77 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {"ok": True},
                        note=f"topic={topic_id} deleted_messages={deleted} "
                             f"deleted_attachments={len(att_ids)}")
+
+    # ---- 端点：任务看板（v4） ----
+    def h_list_tasks(self, admin):
+        if admin:
+            self.require_admin()
+        else:
+            self.require_device()
+        with STORE.lock:
+            tasks = fetch_tasks()
+        self.send_json(200, {"tasks": tasks}, note=f"tasks={len(tasks)}")
+
+    def h_admin_create_task(self):
+        self.require_admin()
+        body = self.read_body()
+        topic_id = parse_topic_id_value(body.get("topic_id"))
+        title = clean_task_text(body, "title", TASK_TITLE_LIMIT, required=True)
+        detail = clean_task_text(body, "detail", TASK_DETAIL_LIMIT) or ""
+        status = body.get("status") or "doing"
+        if status not in TASK_STATUSES:
+            raise bad("status 须为 doing/waiting/done")
+        now = time.time()
+        with STORE.lock:
+            if not topic_exists(topic_id):
+                raise bad("topic_id 指向的话题不存在")
+            cur = STORE.db.execute(
+                "INSERT INTO tasks(topic_id,title,detail,status,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                (topic_id, title, detail, status, now, now))
+            task_id = cur.lastrowid
+            STORE.db.commit()
+            row = STORE.db.execute(
+                "SELECT tasks.*, topics.name AS topic_name FROM tasks "
+                "LEFT JOIN topics ON topics.id=tasks.topic_id "
+                "WHERE tasks.id=?", (task_id,)).fetchone()
+            STORE.bump_version()
+        self.send_json(200, {"task": task_dict(row)},
+                       note=f"task={task_id} topic={topic_id} status={status}")
+
+    def h_admin_update_task(self, task_id):
+        self.require_admin()
+        body = self.read_body()
+        title = clean_task_text(body, "title", TASK_TITLE_LIMIT)
+        detail = clean_task_text(body, "detail", TASK_DETAIL_LIMIT)
+        status = body.get("status")
+        if status is not None and status not in TASK_STATUSES:
+            raise bad("status 须为 doing/waiting/done")
+        if title is None and detail is None and status is None:
+            raise bad("title/detail/status 至少给一个")
+        if title is not None and not title:
+            raise bad("title 不能为空")
+        now = time.time()
+        with STORE.lock:
+            row = STORE.db.execute(
+                "SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None:
+                raise ApiError(404, "not_found", "任务不存在")
+            STORE.db.execute(
+                "UPDATE tasks SET title=?, detail=?, status=?, "
+                "updated_at=? WHERE id=?",
+                (title if title is not None else row["title"],
+                 detail if detail is not None else row["detail"],
+                 status if status is not None else row["status"],
+                 now, task_id))
+            STORE.db.commit()
+            row = STORE.db.execute(
+                "SELECT tasks.*, topics.name AS topic_name FROM tasks "
+                "LEFT JOIN topics ON topics.id=tasks.topic_id "
+                "WHERE tasks.id=?", (task_id,)).fetchone()
+            STORE.bump_version()
+        self.send_json(200, {"task": task_dict(row)},
+                       note=f"task={task_id} status={row['status']}")
 
     def h_search(self, query):
         device = self.require_device()
@@ -1443,6 +1669,9 @@ class Handler(BaseHTTPRequestHandler):
                 "SELECT messages.*, topics.name AS topic_name FROM messages "
                 "LEFT JOIN topics ON topics.id=messages.topic_id "
                 "WHERE messages.role='user' AND messages.status='delivered' "
+                "AND NOT EXISTS (SELECT 1 FROM messages r "
+                "WHERE r.in_reply_to=messages.id AND r.role='assistant' "
+                "AND r.type!='progress') "
                 "ORDER BY messages.id ASC"
             ).fetchall()
             return msg_dicts(rows)
@@ -1476,7 +1705,10 @@ class Handler(BaseHTTPRequestHandler):
             for msg_id in ids:
                 cur = STORE.db.execute(
                     "UPDATE messages SET status='processing', updated_at=? "
-                    "WHERE id=? AND role='user' AND status='delivered'",
+                    "WHERE id=? AND role='user' AND status='delivered' "
+                    "AND NOT EXISTS (SELECT 1 FROM messages r "
+                    "WHERE r.in_reply_to=messages.id AND r.role='assistant' "
+                    "AND r.type!='progress')",
                     (now, msg_id),
                 )
                 if cur.rowcount:
@@ -1516,6 +1748,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(404, "not_found", "in_reply_to 指向的消息不存在")
                 target_device_id = orig["device_id"]
                 topic_id = orig["topic_id"]
+                if kind == "reply" and not body.get("force"):
+                    dup = STORE.db.execute(
+                        "SELECT id FROM messages WHERE in_reply_to=? "
+                        "AND role='assistant' AND type!='progress' "
+                        "ORDER BY id ASC LIMIT 1", (in_reply_to,)).fetchone()
+                    if dup is not None:
+                        raise ApiError(409, "duplicate_reply",
+                                       f"该消息已有回复 id={dup['id']}，"
+                                       "不要重复回复；确需再发一条用 force 或主动消息")
                 if requested_topic_id is not None and requested_topic_id != topic_id:
                     raise bad("topic_id 与原消息话题不一致，回复须留在原话题")
             else:
@@ -1548,6 +1789,15 @@ class Handler(BaseHTTPRequestHandler):
                         "UPDATE messages SET updated_at=? "
                         "WHERE id=? AND role='user' AND status='processing'",
                         (now, in_reply_to),
+                    )
+                if kind == "progress":
+                    # 看板同步：该话题进行中任务的详情跟最新进度走，
+                    # dong 看看板就知道做到哪，不用翻聊天。
+                    STORE.db.execute(
+                        "UPDATE tasks SET detail=?, updated_at=? WHERE id="
+                        "(SELECT id FROM tasks WHERE topic_id=? "
+                        "AND status='doing' ORDER BY updated_at DESC LIMIT 1)",
+                        (_short_detail(text, TASK_DETAIL_LIMIT), now, topic_id),
                     )
                 STORE.db.commit()
             except Exception:
