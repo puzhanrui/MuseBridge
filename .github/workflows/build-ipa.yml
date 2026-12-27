@@ -91,9 +91,7 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="本版更新（v1.0.21）：任务看板+实时干活状态。独立看板页分进行中/等你确认/已完成列出每个话题正在做的事；话题列表每行显示干活状态（干活中/等你回复/空闲）；聊天页顶部状态条显示当前在做什么。含 v1.0.20 定位红框修复、v1.0.17 我的提问适配每个话题、v1.0.16 我的提问右侧定位、v1.0.14 多话题/搜索/Markdown 排版/分享扩展/状态页。
-
-TrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。支持文字、图片和文件双向收发（附件上限 20MB）。安装：下载 MuseBridge-v$VERSION.ipa，用巨魔打开安装即可，覆盖安装保留配对和数据。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。"
+          NOTES="本版更新（v1.0.21）：任务看板+实时干活状态。独立看板页分进行中/等你确认/已完成列出每个话题正在做的事；话题列表每行显示干活状态（干活中/等你回复/空闲）；聊天页顶部状态条显示当前在做什么。含 v1.0.20 定位红框修复、v1.0.17 我的提问适配每个话题、v1.0.16 我的提问右侧定位、v1.0.14 多话题/搜索/Markdown 排版/分享扩展/状态页。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。支持文字、图片和文件双向收发（附件上限 20MB）。安装：下载 MuseBridge-v$VERSION.ipa，用巨魔打开安装即可，覆盖安装保留配对和数据。首次打开会显示 6 位配对码，把码告诉 Muse 批准后自动进入聊天。仓库不含任何令牌，设备令牌配对后只存手机钥匙串。"
           ls -lh "build/MuseBridge-v$VERSION.ipa"
           if gh release view "$TAG"; then
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber
