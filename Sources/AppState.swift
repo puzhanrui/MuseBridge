@@ -32,6 +32,8 @@ final class AppState: ObservableObject {
     @Published private(set) var topics: [RelayTopic] = []
     /// 任务看板（v1.0.21）：Muse 长任务的任务卡，话题状态行/状态条共用。
     @Published private(set) var tasks: [RelayTask] = []
+    /// 用量快照（v1.0.26）：设置页详情卡与聊天页顶上合并一行共用。
+    @Published private(set) var usage: UsageInfo?
     @Published private(set) var currentTopicId: Int
     /// 搜索跳转要定位高亮的消息 id；聊天页滚动到它并短暂高亮后清掉。
     @Published var highlightMessageId: Int?
@@ -248,6 +250,7 @@ final class AppState: ObservableObject {
         messages = []
         topics = []
         tasks = []
+        usage = nil
         buckets = [:]
         currentTopicId = 1
         highlightMessageId = nil
@@ -728,6 +731,21 @@ final class AppState: ObservableObject {
     func refreshWorkState() async {
         await refreshTopics()
         await refreshTasks()
+        await refreshUsage()
+    }
+
+    /// 拉用量快照；失败保留旧值（带更新时间显示，不装实时）。
+    func refreshUsage() async {
+        guard let token = deviceToken else { return }
+        do {
+            if let fetched = try await client.fetchUsage(token: token) {
+                usage = fetched
+            }
+        } catch let error as RelayError where error.isUnauthorized {
+            handleUnauthorized()
+        } catch {
+            log("usage_fail", "\(error)", level: "error")
+        }
     }
 
     func refreshTasks() async {

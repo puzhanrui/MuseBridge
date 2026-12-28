@@ -362,3 +362,55 @@ struct StorageCleanupResult: Decodable {
         case freedBytes = "freed_bytes"
     }
 }
+
+// MARK: - 用量快照（v1.0.26，中继 v5）
+
+/// Muse 查到的真实用量，经中继下发；App 只读显示，不碰账号凭证。
+/// weeklyResetText / extraLeftText 是已格式化的展示文本（如「1月1日 09:49」「14B」）。
+struct UsageInfo: Decodable, Equatable {
+    var weeklyUsedPercent: Int
+    var weeklyResetText: String
+    var extraUsedPercent: Int?
+    var extraLeftText: String
+    var updatedAt: Double
+
+    enum CodingKeys: String, CodingKey {
+        case weeklyUsedPercent = "weekly_used_percent"
+        case weeklyResetText = "weekly_reset_text"
+        case extraUsedPercent = "extra_used_percent"
+        case extraLeftText = "extra_left_text"
+        case updatedAt = "updated_at"
+    }
+
+    /// 本周剩余百分比（钳制 0-100，防异常数据把进度条撑爆）。
+    var weeklyLeftPercent: Int {
+        max(0, min(100, 100 - weeklyUsedPercent))
+    }
+
+    var weeklyFraction: Double {
+        Double(max(0, min(100, weeklyUsedPercent))) / 100
+    }
+
+    /// 顶上合并一行：「本周已用 55% · 1月1日 09:49 重置 · 不过期还剩 14B」
+    var compactText: String {
+        var parts = ["本周已用 \(weeklyUsedPercent)%"]
+        if !weeklyResetText.isEmpty {
+            parts.append("\(weeklyResetText) 重置")
+        }
+        if !extraLeftText.isEmpty {
+            parts.append("不过期还剩 \(extraLeftText)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var updatedText: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: updatedAt))
+    }
+}
+
+struct UsageResponse: Decodable {
+    var usage: UsageInfo?
+}

@@ -154,6 +154,14 @@ struct RelayClient {
             timeoutInterval: 15)
     }
 
+    /// 用量快照（Muse 同步到中继的真实数字）；还没同步过时为 nil。
+    func fetchUsage(token: String) async throws -> UsageInfo? {
+        let response: UsageResponse = try await request(
+            path: "/usage", method: "GET", token: token,
+            timeoutInterval: 10)
+        return response.usage
+    }
+
     /// 全文搜索（所有话题，倒序）。关键词只发给中继，不记远程日志。
     func search(token: String, query: String) async throws -> [RelayMessage] {
         let items = [URLQueryItem(name: "q", value: query)]

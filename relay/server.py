@@ -19,7 +19,10 @@ GET /search 关键词搜索、GET /device/status 设备状态、附件占用统�
 部署、relay 副本缺失，合并防部署回退）。v4 新增：任务看板（tasks 表，
 管理端建/更新任务，设备端 GET /tasks 拉看板；话题列表带 work_state/
 work_detail/work_since，由进行中任务、待处理消息、等确认任务自动算出，
-App 话题列表状态行与聊天页顶部状态条共用）。迁移只增表/增列，现有配对
+App 话题列表状态行与聊天页顶部状态条共用）。v5 新增：用量快照
+（meta 表 usage_json，管理端 POST /admin/usage 写入 Muse 查到的真实
+每周用量/重置时间/不过期额度，设备端 GET /usage 只读显示；不存任何
+账号凭证）。迁移只增表/增列，现有配对
 与历史原样保留。
 
 安全约定：
@@ -669,6 +672,42 @@ def clean_task_text(body, field, limit, required=False):
     return value
 
 
+USAGE_TEXT_LIMIT = 60  # 用量展示文本（重置时间/额度余量）清洗后截断
+
+
+def clean_usage_percent(body, field, required=False):
+    value = body.get(field)
+    if value is None:
+        if required:
+            raise bad(f"{field} 不能为空")
+        return None
+    if type(value) is not int or not (0 <= value <= 100):
+        raise bad(f"{field} 须为 0-100 的整数")
+    return value
+
+
+def clean_usage_text(body, field):
+    value = body.get(field)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise bad(f"{field} 须为字符串")
+    value = "".join(ch for ch in value if ord(ch) >= 32 and ord(ch) != 127)
+    return value.strip()[:USAGE_TEXT_LIMIT].strip()
+
+
+def load_usage():
+    """读 meta 里的用量快照；没写过或损坏返回 None。须持锁。"""
+    raw = STORE.meta_get("usage_json")
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 # 话题列表/单个话题的统一查询：message_count 与 last_message_at 只统计
 # 当前设备可见消息（与 GET /messages 可见范围一致，不泄漏他人消息量）。
 _TOPIC_SELECT = (
@@ -944,6 +983,9 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/tasks/cleanup-done"): lambda: self.h_cleanup_done_tasks(),
             ("GET", "/admin/tasks"): lambda: self.h_list_tasks(admin=True),
             ("POST", "/admin/tasks"): lambda: self.h_admin_create_task(),
+            ("GET", "/usage"): lambda: self.h_get_usage(admin=False),
+            ("GET", "/admin/usage"): lambda: self.h_get_usage(admin=True),
+            ("POST", "/admin/usage"): lambda: self.h_admin_set_usage(),
             ("POST", "/logs"): lambda: self.h_post_log(),
             ("GET", "/admin/logs"): lambda: self.h_admin_logs(query),
         }
@@ -1577,6 +1619,35 @@ class Handler(BaseHTTPRequestHandler):
             STORE.bump_version()
         self.send_json(200, {"task": task_dict(row)},
                        note=f"task={task_id} status={row['status']}")
+
+    # ---- 端点：用量快照（v5） ----
+    def h_get_usage(self, admin):
+        if admin:
+            self.require_admin()
+        else:
+            self.require_device()
+        with STORE.lock:
+            usage = load_usage()
+        self.send_json(200, {"usage": usage},
+                       note="usage=1" if usage else "usage=0")
+
+    def h_admin_set_usage(self):
+        self.require_admin()
+        body = self.read_body()
+        usage = {
+            "weekly_used_percent": clean_usage_percent(
+                body, "weekly_used_percent", required=True),
+            "weekly_reset_text": clean_usage_text(body, "weekly_reset_text"),
+            "extra_used_percent": clean_usage_percent(
+                body, "extra_used_percent"),
+            "extra_left_text": clean_usage_text(body, "extra_left_text"),
+            "updated_at": time.time(),
+        }
+        with STORE.lock:
+            STORE.meta_set("usage_json", json.dumps(usage, ensure_ascii=False))
+            STORE.bump_version()
+        self.send_json(200, {"usage": usage},
+                       note=f"usage_weekly={usage['weekly_used_percent']}")
 
     def h_search(self, query):
         device = self.require_device()

@@ -23,6 +23,7 @@ struct SettingsView: View {
                 ScrollView {
 
                     VStack(spacing: 18) {
+                        usageCard
                         statusCard
                         reminderCard
                         relayCard
@@ -58,6 +59,7 @@ struct SettingsView: View {
                 .environmentObject(state)
         }
         .onAppear {
+            Task { await state.refreshUsage() }
             state.refreshNotificationStatus()
             relayDraft = state.relayBaseURL
         }
@@ -70,6 +72,81 @@ struct SettingsView: View {
                     presentationMode.wrappedValue.dismiss()
                 },
                 secondaryButton: .cancel(Text("取消")))
+        }
+    }
+
+
+    /// 用量详情卡（v1.0.26，dong 定的位置 1）：每周用量、重置时间、
+    /// 不过期额度。数字由 Muse 同步到中继，带更新时间，不装实时。
+    private var usageCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("用量")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                Spacer()
+                if let usage = state.usage {
+                    Text("\(usage.updatedText) 更新")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.45))
+                }
+            }
+            if let usage = state.usage {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("本周已用")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.8))
+                    Text("\(usage.weeklyUsedPercent)%")
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundColor(.white)
+                    Text("还剩 \(usage.weeklyLeftPercent)%")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.55))
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.15))
+                        Capsule()
+                            .fill(Theme.brandGradient)
+                            .frame(width: max(6, geo.size.width * usage.weeklyFraction))
+                    }
+                }
+                .frame(height: 8)
+                if !usage.weeklyResetText.isEmpty {
+                    usageRow("每周重置", "\(usage.weeklyResetText)")
+                }
+                if !usage.extraLeftText.isEmpty {
+                    usageRow("不过期额度",
+                             "还剩 \(usage.extraLeftText)"
+                             + (usage.extraUsedPercent.map { " · 已用 \($0)%" } ?? ""))
+                }
+                Text("打开 App 或发消息后会自动刷新；快用完我也会在 App 里提醒你。")
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.45))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("用量还没同步过来，打开 App 等几秒或发一条消息就会刷新。")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glass(cornerRadius: 22)
+    }
+
+    private func usageRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+                .font(.subheadline)
+                .foregroundColor(.white.opacity(0.8))
+            Spacer()
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
         }
     }
 

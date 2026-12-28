@@ -61,38 +61,47 @@ func elapsedText(since timestamp: Double?) -> String? {
 
 struct WorkStatusBar: View {
     var topic: RelayTopic?
+    /// 用量快照（v1.0.26，dong 定的位置 2）：合并进顶上任务卡下一行；
+    /// 空闲时任务行消失，只留一条小用量条，随时能看。
+    var usage: UsageInfo? = nil
     var onTap: () -> Void
 
     var body: some View {
         let work = WorkPresentation(topic: topic)
         if work.isActive {
             Button(action: onTap) {
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(work.color)
-                        .frame(width: 12, height: 12)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(work.barTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                        Text(detailText(work))
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.65))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(work.color)
+                            .frame(width: 12, height: 12)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(work.barTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Text(detailText(work))
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.65))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if work.state == "doing" {
+                            ProgressView()
+                                .progressViewStyle(
+                                    CircularProgressViewStyle(tint: .brandPink))
+                                .scaleEffect(0.8)
+                        } else {
+                            Image(systemName: work.state == "done"
+                                  ? "checkmark.circle.fill" : "hand.raised.fill")
+                                .font(.system(size: 16))
+                                .foregroundColor(work.color)
+                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if work.state == "doing" {
-                        ProgressView()
-                            .progressViewStyle(
-                                CircularProgressViewStyle(tint: .brandPink))
-                            .scaleEffect(0.8)
-                    } else {
-                        Image(systemName: work.state == "done"
-                              ? "checkmark.circle.fill" : "hand.raised.fill")
-                            .font(.system(size: 16))
-                            .foregroundColor(work.color)
+                    if let usage = usage {
+                        Divider().background(Color.white.opacity(0.15))
+                        usageLine(usage)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -110,6 +119,40 @@ struct WorkStatusBar: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
             .accessibilityLabel("\(work.barTitle)，\(work.detail)，点按打开任务看板")
+        } else if let usage = usage {
+            usageLine(usage)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glass(cornerRadius: 18)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .accessibilityLabel("用量，\(usage.compactText)")
+        }
+    }
+
+    private func usageLine(_ usage: UsageInfo) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: "chart.bar.fill")
+                    .font(.system(size: 11))
+                    .foregroundColor(.brandPink)
+                Text(usage.compactText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.15))
+                    Capsule()
+                        .fill(Theme.brandGradient)
+                        .frame(width: max(6, geo.size.width * usage.weeklyFraction))
+                }
+            }
+            .frame(height: 5)
         }
     }
 

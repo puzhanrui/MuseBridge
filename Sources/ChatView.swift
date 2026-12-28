@@ -124,7 +124,7 @@ struct ChatView: View {
                 header
                 // 2B 顶部状态条：当前话题干活中/等确认/刚干完时出现，
                 // 空闲时不占地方；点按打开任务看板。
-                WorkStatusBar(topic: state.currentTopic) {
+                WorkStatusBar(topic: state.currentTopic, usage: state.usage) {
                     inputFocused = false
                     activeSheet = .tasks
                 }
