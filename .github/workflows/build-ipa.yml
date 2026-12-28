@@ -91,7 +91,7 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="本版更新（v1.0.22）：1 任务看板加清理已完成，点按先弹确认框写清清理几张，只删已完成、进行中和等你确认不动。2 新建话题可不填名，先叫新话题，发第一条消息后自动按内容取名，只改一次，手动改名永不覆盖；话题列表右侧加铅笔改名入口。3 修后台有时候不弹窗：长轮询改全部话题，别的的话题来消息也弹通知并带话题名；保活看门狗自动恢复被系统停掉的静音循环；设置页显示通知权限和保活状态，权限未给可跳系统设置。说明：这是本地通知不是真推送，靠后台保活，系统省电或长时间不用时保活可能被停，那时打开 App 才能看到。含 v1.0.21 任务看板+实时干活状态。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
+          NOTES="本版更新（v1.0.23）：任务看板卡片支持往左滑删除单张卡：左滑露出红色删除按钮，点按才删、误滑不会直接删，进行中/等你确认/已完成三栏都能删。含 v1.0.22 清理已完成、新话题自动取名、修后台偶尔不弹窗，及 v1.0.21 任务看板+实时干活状态。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
           ls -lh "build/MuseBridge-v$VERSION.ipa"
           if gh release view "$TAG"; then
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber

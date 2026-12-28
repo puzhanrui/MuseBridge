@@ -770,6 +770,22 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 左滑删除单张卡片，成功后刷新看板。只记 id，不记内容。
+    func deleteTask(id: Int) async throws {
+        guard let token = deviceToken else {
+            throw RelayError.http(status: 401, message: "尚未配对")
+        }
+        do {
+            try await client.deleteTask(token: token, taskId: id)
+            tasks.removeAll { $0.id == id }
+            log("task_delete", "id=\(id)")
+            await refreshWorkState()
+        } catch {
+            log("task_delete_fail", "\(error)", level: "error")
+            throw error
+        }
+    }
+
     /// 切换话题：先上缓存、持久化、重启长轮询，再拉该话题历史。
     func switchTopic(to topicId: Int) {
         guard topicId != currentTopicId else {

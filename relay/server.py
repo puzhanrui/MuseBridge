@@ -951,6 +951,7 @@ class Handler(BaseHTTPRequestHandler):
         attach_match = re.fullmatch(r"/(admin/)?attachments/([^/]+)", path)
         topic_match = re.fullmatch(r"/topics/([0-9]+)", path)
         task_match = re.fullmatch(r"/admin/tasks/([0-9]+)", path)
+        device_task_match = re.fullmatch(r"/tasks/([0-9]+)", path)
         try:
             if not LIMITER.allow(("global", self.client_ip()), *GLOBAL_RATE):
                 raise ApiError(429, "rate_limited", "请求过于频繁，请稍后再试")
@@ -968,6 +969,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(405, "method_not_allowed", "方法不允许")
                 task_id = int(task_match.group(1))
                 handler = lambda: self.h_admin_update_task(task_id)
+            if handler is None and device_task_match is not None:
+                if method != "DELETE":
+                    raise ApiError(405, "method_not_allowed", "方法不允许")
+                task_id = int(device_task_match.group(1))
+                handler = lambda: self.h_delete_task(task_id)
             if handler is None and attach_match is not None:
                 if method != "GET":
                     raise ApiError(405, "method_not_allowed", "方法不允许")
@@ -1496,6 +1502,20 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.bump_version()
         self.send_json(200, {"ok": True, "deleted_count": deleted},
                        note=f"tasks_cleanup_done={deleted}")
+
+    def h_delete_task(self, task_id):
+        # 设备端左滑删除单张卡：只删指定 id，任何状态可删。
+        self.require_device()
+        with STORE.lock:
+            cur = STORE.db.execute(
+                "DELETE FROM tasks WHERE id=?", (task_id,))
+            deleted = cur.rowcount
+            if not deleted:
+                raise ApiError(404, "not_found", "任务不存在或已被删除")
+            STORE.db.commit()
+            STORE.bump_version()
+        self.send_json(200, {"ok": True, "deleted_id": task_id},
+                       note=f"task_deleted={task_id}")
 
     def h_admin_create_task(self):
         self.require_admin()

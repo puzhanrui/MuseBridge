@@ -131,6 +131,12 @@ struct TaskBoardView: View {
     @State private var showCleanupConfirm = false
     @State private var isCleaning = false
     @State private var cleanupMessage: String?
+    // 左滑删除：滑开只露出红色「删除」按钮，点按才真删，误滑不删。
+    @State private var revealedTaskId: Int?
+    @State private var dragTaskId: Int?
+    @State private var dragOffset: CGFloat = 0
+    @State private var deletingTaskId: Int?
+    @State private var deleteError: String?
 
     var body: some View {
         NavigationView {
@@ -151,7 +157,7 @@ struct TaskBoardView: View {
                                 cleanupButton
                             }
                         }
-                        Text("我干长活时会自动上看板，进度实时更新；点任务卡跳到对应话题。")
+                        Text("我干长活时会自动上看板，进度实时更新；点任务卡跳到对应话题，往左滑可以删除单张卡。")
                             .font(.caption)
                             .foregroundColor(.white.opacity(0.5))
                             .fixedSize(horizontal: false, vertical: true)
@@ -196,6 +202,11 @@ struct TaskBoardView: View {
                   message: Text(message.text),
                   dismissButton: .default(Text("好")))
         }
+        .alert(item: deleteErrorBinding) { message in
+            Alert(title: Text("删除失败"),
+                  message: Text(message.text),
+                  dismissButton: .default(Text("好")))
+        }
         .onAppear {
             state.log("task_board_open", "doing=\(state.doingTaskCount)")
         }
@@ -217,6 +228,12 @@ struct TaskBoardView: View {
         Binding(
             get: { cleanupMessage.map { CleanupMessage(text: $0) } },
             set: { cleanupMessage = $0?.text })
+    }
+
+    private var deleteErrorBinding: Binding<CleanupMessage?> {
+        Binding(
+            get: { deleteError.map { CleanupMessage(text: $0) } },
+            set: { deleteError = $0?.text })
     }
 
     private var cleanupButton: some View {
@@ -290,14 +307,98 @@ struct TaskBoardView: View {
                         .foregroundColor(.white.opacity(0.6))
                 }
                 ForEach(items) { task in
-                    taskCard(task, color: color)
+                    swipeableCard(task, color: color)
                 }
             }
         }
     }
 
+    /// 左滑露出红色「删除」：横滑为主才动卡片，竖滑照常滚列表；
+    /// 松手滑过一半停在露出状态，没滑够弹回。点「删除」才真删。
+    private func swipeableCard(_ task: RelayTask, color: Color) -> some View {
+        let revealWidth: CGFloat = 84
+        let isRevealed = revealedTaskId == task.id
+        let offset: CGFloat = dragTaskId == task.id
+            ? dragOffset : (isRevealed ? -revealWidth : 0)
+        return ZStack(alignment: .trailing) {
+            Button {
+                runDelete(task)
+            } label: {
+                VStack(spacing: 4) {
+                    if deletingTaskId == task.id {
+                        ProgressView()
+                            .progressViewStyle(
+                                CircularProgressViewStyle(tint: .white))
+                            .scaleEffect(0.8)
+                    } else {
+                        Image(systemName: "trash")
+                            .font(.system(size: 17))
+                    }
+                    Text("删除")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundColor(.white)
+                .frame(width: 76)
+                .frame(maxHeight: .infinity)
+                .background(
+                    GlassShape(cornerRadius: 20)
+                        .fill(Color.red.opacity(0.85)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .disabled(deletingTaskId != nil)
+            .accessibilityLabel("删除任务卡：\(task.title)")
+            taskCard(task, color: color)
+                .offset(x: offset)
+                .animation(.easeOut(duration: 0.18), value: offset)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 18)
+                        .onChanged { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            // 竖滑为主不抢，列表照常滚动。
+                            guard abs(dx) > abs(dy) * 1.2 else { return }
+                            if dragTaskId != task.id {
+                                dragTaskId = task.id
+                                if revealedTaskId != task.id {
+                                    revealedTaskId = nil
+                                }
+                            }
+                            let base: CGFloat = isRevealed ? -revealWidth : 0
+                            dragOffset = min(0, max(-revealWidth, base + dx))
+                        }
+                        .onEnded { _ in
+                            guard dragTaskId == task.id else { return }
+                            revealedTaskId =
+                                dragOffset < -revealWidth / 2 ? task.id : nil
+                            dragTaskId = nil
+                            dragOffset = 0
+                        })
+        }
+        .clipped()
+    }
+
+    private func runDelete(_ task: RelayTask) {
+        guard deletingTaskId == nil else { return }
+        deletingTaskId = task.id
+        Task {
+            do {
+                try await state.deleteTask(id: task.id)
+                if revealedTaskId == task.id { revealedTaskId = nil }
+            } catch {
+                deleteError = "请检查网络后重试。\(error.localizedDescription)"
+            }
+            deletingTaskId = nil
+        }
+    }
+
     private func taskCard(_ task: RelayTask, color: Color) -> some View {
         Button {
+            if revealedTaskId == task.id {
+                // 已滑开时点卡片先收回，不跳话题，防误触。
+                revealedTaskId = nil
+                return
+            }
             state.switchTopic(to: task.topicId)
             presentationMode.wrappedValue.dismiss()
         } label: {

@@ -147,6 +147,13 @@ struct RelayClient {
             jsonBody: ["confirm": true], timeoutInterval: 15)
     }
 
+    /// 左滑删除单张任务卡（任何状态可删，只删指定一张）。
+    func deleteTask(token: String, taskId: Int) async throws {
+        let _: OkResponse = try await request(
+            path: "/tasks/\(taskId)", method: "DELETE", token: token,
+            timeoutInterval: 15)
+    }
+
     /// 全文搜索（所有话题，倒序）。关键词只发给中继，不记远程日志。
     func search(token: String, query: String) async throws -> [RelayMessage] {
         let items = [URLQueryItem(name: "q", value: query)]
