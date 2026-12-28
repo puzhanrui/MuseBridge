@@ -135,6 +135,8 @@ struct TaskBoardView: View {
     @State private var revealedTaskId: Int?
     @State private var dragTaskId: Int?
     @State private var dragOffset: CGFloat = 0
+    @State private var dragBaseOffset: CGFloat = 0
+    @State private var dragIgnoredTaskId: Int?
     @State private var deletingTaskId: Int?
     @State private var deleteError: String?
 
@@ -314,9 +316,12 @@ struct TaskBoardView: View {
     }
 
     /// 左滑露出红色「删除」：横滑为主才动卡片，竖滑照常滚列表；
-    /// 松手滑过一半停在露出状态，没滑够弹回。点「删除」才真删。
+    /// 滑过一小段（24pt）松手就停在露出状态，点「删除」才真删，
+    /// 点卡片或往右滑收回。长按也有「删除」兜底。
+    /// v1.0.24 修真机弹回：旧版要滑过一半（42pt）加手势起步距离，
+    /// 实际得滑 60pt 才停住，dong 滑过去松手又弹回。
     private func swipeableCard(_ task: RelayTask, color: Color) -> some View {
-        let revealWidth: CGFloat = 84
+        let revealWidth: CGFloat = 88
         let isRevealed = revealedTaskId == task.id
         let offset: CGFloat = dragTaskId == task.id
             ? dragOffset : (isRevealed ? -revealWidth : 0)
@@ -350,29 +355,50 @@ struct TaskBoardView: View {
             .accessibilityLabel("删除任务卡：\(task.title)")
             taskCard(task, color: color)
                 .offset(x: offset)
-                .animation(.easeOut(duration: 0.18), value: offset)
+                // 拖动中不带动画跟手，松手吸附才动画，避免滞后感。
+                .animation(dragTaskId == task.id
+                           ? nil : .easeOut(duration: 0.18), value: offset)
+                .contextMenu {
+                    Button(role: .destructive) {
+                        runDelete(task)
+                    } label: {
+                        Label("删除这张卡", systemImage: "trash")
+                    }
+                }
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 18)
+                    DragGesture(minimumDistance: 8)
                         .onChanged { value in
                             let dx = value.translation.width
                             let dy = value.translation.height
-                            // 竖滑为主不抢，列表照常滚动。
-                            guard abs(dx) > abs(dy) * 1.2 else { return }
                             if dragTaskId != task.id {
+                                // 起步方向定性：竖滑为主整段不抢，列表照常滚动。
+                                guard dragIgnoredTaskId != task.id else { return }
+                                if abs(dy) > abs(dx) {
+                                    dragIgnoredTaskId = task.id
+                                    return
+                                }
                                 dragTaskId = task.id
+                                dragBaseOffset = isRevealed ? -revealWidth : 0
                                 if revealedTaskId != task.id {
                                     revealedTaskId = nil
                                 }
                             }
-                            let base: CGFloat = isRevealed ? -revealWidth : 0
-                            dragOffset = min(0, max(-revealWidth, base + dx))
+                            dragOffset = min(0, max(-revealWidth,
+                                                    dragBaseOffset + dx))
                         }
-                        .onEnded { _ in
+                        .onEnded { value in
+                            dragIgnoredTaskId = nil
                             guard dragTaskId == task.id else { return }
+                            // 用松手位置+惯性判定，不读可能滞后的状态值；
+                            // 滑过 24pt 或带左滑惯性就停住露出。
+                            let final = dragBaseOffset
+                                + value.predictedEndTranslation.width
+                            let moved = dragBaseOffset + value.translation.width
                             revealedTaskId =
-                                dragOffset < -revealWidth / 2 ? task.id : nil
+                                (final < -24 || moved < -24) ? task.id : nil
                             dragTaskId = nil
                             dragOffset = 0
+                            dragBaseOffset = 0
                         })
         }
         .clipped()
