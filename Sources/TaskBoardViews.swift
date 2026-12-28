@@ -435,22 +435,11 @@ struct TaskBoardView: View {
     }
 
     private func taskCard(_ task: RelayTask, color: Color) -> some View {
-        Button {
-            if suppressTapTaskId == task.id,
-               Date() < suppressTapUntil {
-                // 左滑松手补触发的点按，不是真点按，忽略。
-                suppressTapTaskId = nil
-                return
-            }
-            if revealedTaskId == task.id {
-                // 已滑开时点卡片先收回，不跳话题，防误触。
-                revealedTaskId = nil
-                return
-            }
-            state.switchTopic(to: task.topicId)
-            presentationMode.wrappedValue.dismiss()
-        } label: {
-            HStack(spacing: 12) {
+        // 不用 Button：Button 在 simultaneousGesture 拖动松手后还会补触发
+        // 一次点按，把刚滑开的卡关回去（v1.0.24 真机视频）。改普通视图
+        // 加 onTapGesture，手指移动过就不是点按、不会误触发；再加
+        // suppressTap 双保险。长按删除走 contextMenu，不受影响。
+        HStack(spacing: 12) {
                 Circle()
                     .fill(color)
                     .frame(width: 14, height: 14)
@@ -478,13 +467,29 @@ struct TaskBoardView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .overlay(Capsule().strokeBorder(color.opacity(0.8), lineWidth: 1))
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glass(cornerRadius: 20)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(PlainButtonStyle())
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glass(cornerRadius: 20)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if suppressTapTaskId == task.id,
+               Date() < suppressTapUntil {
+                // 左滑松手补触发的点按，不是真点按，忽略。
+                suppressTapTaskId = nil
+                return
+            }
+            if revealedTaskId == task.id {
+                // 已滑开时点卡片先收回，不跳话题，防误触。
+                revealedTaskId = nil
+                return
+            }
+            state.switchTopic(to: task.topicId)
+            presentationMode.wrappedValue.dismiss()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("任务卡：\(task.title)")
     }
 
     private func subtitle(for task: RelayTask) -> String {
