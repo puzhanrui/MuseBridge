@@ -139,6 +139,11 @@ struct TaskBoardView: View {
     @State private var dragIgnoredTaskId: Int?
     @State private var deletingTaskId: Int?
     @State private var deleteError: String?
+    // v1.0.25 修左滑仍弹回：simultaneousGesture 拖动松手后，卡片 Button
+    // 的点按还会触发一次，刚滑开就被「点卡片收回」关掉。拖动结束后的
+    // 短时间内忽略这张卡的点按，真正的点按（无拖动）不受影响。
+    @State private var suppressTapTaskId: Int?
+    @State private var suppressTapUntil: Date = .distantPast
 
     var body: some View {
         NavigationView {
@@ -318,8 +323,8 @@ struct TaskBoardView: View {
     /// 左滑露出红色「删除」：横滑为主才动卡片，竖滑照常滚列表；
     /// 滑过一小段（24pt）松手就停在露出状态，点「删除」才真删，
     /// 点卡片或往右滑收回。长按也有「删除」兜底。
-    /// v1.0.24 修真机弹回：旧版要滑过一半（42pt）加手势起步距离，
-    /// 实际得滑 60pt 才停住，dong 滑过去松手又弹回。
+    /// v1.0.24 降过停住门槛但真机仍弹回（视频实证）：真根源是松手后
+    /// Button 点按补触发，把刚滑开的卡关回去，v1.0.25 用 suppressTap 拦。
     private func swipeableCard(_ task: RelayTask, color: Color) -> some View {
         let revealWidth: CGFloat = 88
         let isRevealed = revealedTaskId == task.id
@@ -394,8 +399,14 @@ struct TaskBoardView: View {
                             let final = dragBaseOffset
                                 + value.predictedEndTranslation.width
                             let moved = dragBaseOffset + value.translation.width
-                            revealedTaskId =
-                                (final < -24 || moved < -24) ? task.id : nil
+                            let shouldReveal = final < -24 || moved < -24
+                            revealedTaskId = shouldReveal ? task.id : nil
+                            // 拦住松手后补触发的 Button 点按（见上）。
+                            suppressTapTaskId = task.id
+                            suppressTapUntil =
+                                Date().addingTimeInterval(0.6)
+                            state.log("task_swipe_end",
+                                      "task=\(task.id) moved=\(Int(moved)) reveal=\(shouldReveal)")
                             dragTaskId = nil
                             dragOffset = 0
                             dragBaseOffset = 0
@@ -420,6 +431,12 @@ struct TaskBoardView: View {
 
     private func taskCard(_ task: RelayTask, color: Color) -> some View {
         Button {
+            if suppressTapTaskId == task.id,
+               Date() < suppressTapUntil {
+                // 左滑松手补触发的点按，不是真点按，忽略。
+                suppressTapTaskId = nil
+                return
+            }
             if revealedTaskId == task.id {
                 // 已滑开时点卡片先收回，不跳话题，防误触。
                 revealedTaskId = nil

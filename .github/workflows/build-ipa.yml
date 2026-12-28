@@ -91,7 +91,7 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="本版更新（v1.0.24）：修任务看板左滑删除松手弹回——滑过一小段松手就停住露出红色删除按钮，点删除才删、点卡片或右滑收回，长按卡片也有删除。含 v1.0.23 左滑删除、v1.0.22 清理已完成/自动取名/修不弹窗、v1.0.21 任务看板+实时状态。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
+          NOTES="本版更新（v1.0.25）：再修任务看板左滑删除松手弹回——v1.0.24 真机视频证实仍弹回，真根源是左滑松手后卡片点按补触发、把刚滑开的卡关回去；本版拦住这次误触，滑开后停住露出红色删除按钮，点删除才删、真点卡片或右滑收回，长按也有删除。含 v1.0.23 左滑删除、v1.0.22 清理已完成/自动取名/修不弹窗、v1.0.21 任务看板+实时状态。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
           ls -lh "build/MuseBridge-v$VERSION.ipa"
           if gh release view "$TAG"; then
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber
