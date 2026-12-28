@@ -305,6 +305,15 @@ struct TaskListResponse: Decodable {
     var tasks: [RelayTask]
 }
 
+struct TaskCleanupResponse: Decodable {
+    var ok: Bool?
+    var deletedCount: Int
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case deletedCount = "deleted_count"
+    }
+}
+
 struct OkResponse: Decodable {
     var ok: Bool?
 }

@@ -128,6 +128,9 @@ struct WorkStatusBar: View {
 struct TaskBoardView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.presentationMode) private var presentationMode
+    @State private var showCleanupConfirm = false
+    @State private var isCleaning = false
+    @State private var cleanupMessage: String?
 
     var body: some View {
         NavigationView {
@@ -144,6 +147,9 @@ struct TaskBoardView: View {
                                     color: Color(red: 1.0, green: 0.80, blue: 0.25))
                             section(status: "done", title: "已完成",
                                     color: Color(red: 0.35, green: 0.90, blue: 0.55))
+                            if state.doneTaskCount > 0 {
+                                cleanupButton
+                            }
                         }
                         Text("我干长活时会自动上看板，进度实时更新；点任务卡跳到对应话题。")
                             .font(.caption)
@@ -176,6 +182,20 @@ struct TaskBoardView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .preferredColorScheme(.dark)
+        .alert(isPresented: $showCleanupConfirm) {
+            Alert(
+                title: Text("清理已完成卡片？"),
+                message: Text("将清理 \(state.doneTaskCount) 张已完成卡片，进行中和等你确认的不会动。清理后不可恢复。"),
+                primaryButton: .destructive(Text("清理")) {
+                    runCleanup()
+                },
+                secondaryButton: .cancel(Text("取消")))
+        }
+        .alert(item: cleanupMessageBinding) { message in
+            Alert(title: Text("清理已完成"),
+                  message: Text(message.text),
+                  dismissButton: .default(Text("好")))
+        }
         .onAppear {
             state.log("task_board_open", "doing=\(state.doingTaskCount)")
         }
@@ -185,6 +205,59 @@ struct TaskBoardView: View {
                 await state.refreshWorkState()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
+        }
+    }
+
+    private struct CleanupMessage: Identifiable {
+        var id: String { text }
+        var text: String
+    }
+
+    private var cleanupMessageBinding: Binding<CleanupMessage?> {
+        Binding(
+            get: { cleanupMessage.map { CleanupMessage(text: $0) } },
+            set: { cleanupMessage = $0?.text })
+    }
+
+    private var cleanupButton: some View {
+        Button {
+            showCleanupConfirm = true
+        } label: {
+            HStack(spacing: 8) {
+                if isCleaning {
+                    ProgressView()
+                        .progressViewStyle(
+                            CircularProgressViewStyle(tint: .brandPink))
+                        .scaleEffect(0.8)
+                } else {
+                    Image(systemName: "trash")
+                }
+                Text(isCleaning ? "正在清理…" : "清理已完成（\(state.doneTaskCount) 张）")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundColor(.brandPink)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .glass(cornerRadius: 18)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .disabled(isCleaning)
+        .accessibilityLabel("清理已完成卡片，共 \(state.doneTaskCount) 张")
+    }
+
+    private func runCleanup() {
+        guard !isCleaning else { return }
+        isCleaning = true
+        Task {
+            do {
+                let deleted = try await state.cleanupDoneTasks()
+                cleanupMessage = "已清理 \(deleted) 张已完成卡片。"
+            } catch {
+                cleanupMessage = "清理失败，请检查网络后重试。\(error.localizedDescription)"
+            }
+            isCleaning = false
         }
     }
 

@@ -75,7 +75,8 @@ STORAGE_OLD_DAYS = 30     # storage 统计里 old 指超过 30 天的附件
 TASK_TITLE_LIMIT = 80     # 任务标题清洗后截断
 TASK_DETAIL_LIMIT = 200   # 任务详情清洗后截断
 TASK_STATUSES = ("doing", "waiting", "done")  # 进行中/等你确认/已完成
-TASK_STALE_SECONDS = 2 * 3600  # doing 任务超 2 小时没更新视为可能卡住
+TASK_STALE_SECONDS = 3600  # doing 任务超 1 小时没更新自动转 waiting（dong 2026-12-28 定）
+TASK_STALE_NOTE = "（超过1小时未更新，已自动转为等你确认，请核对）"
 TASK_DONE_SHOW_SECONDS = 24 * 3600  # done 任务 24 小时内话题状态显示「干完了」
 CLEANUP_MIN_DAYS = 7      # 手动清理 days 下限（防误删近期附件）
 GLOBAL_RATE = (120, 60)   # 单 IP 120/分钟
@@ -539,6 +540,30 @@ def _short_detail(text, limit=90):
     return line[:limit]
 
 
+def expire_stale_tasks(now=None):
+    """doing 任务超 1 小时没更新自动转 waiting 并注明，防看板挂旧卡。
+
+    调用方须持锁。updated_at 刷新为当前时间防反复触发，注明不重复追加。
+    返回转了几条。
+    """
+    now = time.time() if now is None else now
+    rows = STORE.db.execute(
+        "SELECT id, detail FROM tasks WHERE status='doing' "
+        "AND updated_at<?", (now - TASK_STALE_SECONDS,)).fetchall()
+    for row in rows:
+        detail = row["detail"] or ""
+        if TASK_STALE_NOTE not in detail:
+            detail = (detail[:TASK_DETAIL_LIMIT - len(TASK_STALE_NOTE)]
+                      + TASK_STALE_NOTE)
+        STORE.db.execute(
+            "UPDATE tasks SET status='waiting', detail=?, updated_at=? "
+            "WHERE id=? AND status='doing'", (detail, now, row["id"]))
+    if rows:
+        STORE.db.commit()
+        STORE.bump_version()
+    return len(rows)
+
+
 def work_state_for_topic(topic_id, device_id):
     """话题实时干活状态（v4）：doing/waiting/done/idle + 一句详情 + 起始时间。
 
@@ -548,6 +573,7 @@ def work_state_for_topic(topic_id, device_id):
     免得 worker 死了界面还一直显示在干活。调用方须持锁（RLock 可重入）。
     """
     now = time.time()
+    expire_stale_tasks(now)
     db = STORE.db
     doing = db.execute(
         "SELECT * FROM tasks WHERE topic_id=? AND status='doing' "
@@ -611,6 +637,7 @@ def task_dict(row):
 
 def fetch_tasks():
     """看板全量：进行中/等确认在前，已完成按最近更新，最多 100 条。须持锁。"""
+    expire_stale_tasks()
     rows = STORE.db.execute(
         "SELECT tasks.*, topics.name AS topic_name FROM tasks "
         "LEFT JOIN topics ON topics.id=tasks.topic_id "
@@ -855,6 +882,7 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/device/storage"): lambda: self.h_device_storage(),
             ("POST", "/device/storage/cleanup"): lambda: self.h_storage_cleanup(),
             ("GET", "/tasks"): lambda: self.h_list_tasks(admin=False),
+            ("POST", "/tasks/cleanup-done"): lambda: self.h_cleanup_done_tasks(),
             ("GET", "/admin/tasks"): lambda: self.h_list_tasks(admin=True),
             ("POST", "/admin/tasks"): lambda: self.h_admin_create_task(),
             ("POST", "/logs"): lambda: self.h_post_log(),
@@ -1389,6 +1417,19 @@ class Handler(BaseHTTPRequestHandler):
         with STORE.lock:
             tasks = fetch_tasks()
         self.send_json(200, {"tasks": tasks}, note=f"tasks={len(tasks)}")
+
+    def h_cleanup_done_tasks(self):
+        # 设备端清理已完成卡片：只删 status='done'，doing/waiting 不动。
+        self.require_device()
+        with STORE.lock:
+            cur = STORE.db.execute(
+                "DELETE FROM tasks WHERE status='done'")
+            deleted = cur.rowcount
+            STORE.db.commit()
+            if deleted:
+                STORE.bump_version()
+        self.send_json(200, {"ok": True, "deleted_count": deleted},
+                       note=f"tasks_cleanup_done={deleted}")
 
     def h_admin_create_task(self):
         self.require_admin()

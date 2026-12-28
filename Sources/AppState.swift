@@ -713,6 +713,26 @@ final class AppState: ObservableObject {
         tasks.filter { $0.status == status }
     }
 
+    var doneTaskCount: Int {
+        tasks.filter { $0.status == "done" }.count
+    }
+
+    /// 清理已完成卡片，成功后刷新看板。只记数量，不记内容。
+    func cleanupDoneTasks() async throws -> Int {
+        guard let token = deviceToken else {
+            throw RelayError.http(status: 401, message: "尚未配对")
+        }
+        do {
+            let result = try await client.cleanupDoneTasks(token: token)
+            log("tasks_cleanup_done", "deleted=\(result.deletedCount)")
+            await refreshWorkState()
+            return result.deletedCount
+        } catch {
+            log("tasks_cleanup_done_fail", "\(error)", level: "error")
+            throw error
+        }
+    }
+
     /// 切换话题：先上缓存、持久化、重启长轮询，再拉该话题历史。
     func switchTopic(to topicId: Int) {
         guard topicId != currentTopicId else {

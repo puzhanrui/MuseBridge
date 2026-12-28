@@ -136,6 +136,14 @@ struct RelayClient {
         return response.tasks
     }
 
+    /// 清理已完成任务卡（只删 done，进行中/等确认保留）。
+    /// 调用前必须已在界面二次确认。
+    func cleanupDoneTasks(token: String) async throws -> TaskCleanupResponse {
+        try await request(
+            path: "/tasks/cleanup-done", method: "POST", token: token,
+            jsonBody: ["confirm": true], timeoutInterval: 15)
+    }
+
     /// 全文搜索（所有话题，倒序）。关键词只发给中继，不记远程日志。
     func search(token: String, query: String) async throws -> [RelayMessage] {
         let items = [URLQueryItem(name: "q", value: query)]
