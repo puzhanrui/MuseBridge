@@ -383,6 +383,11 @@ struct TaskBoardView: View {
                                     return
                                 }
                                 dragTaskId = task.id
+                                // 点按可能先于 onEnded 补触发，拖动一开始
+                                // 就先拦，松手后再续 0.6 秒（见 onEnded）。
+                                suppressTapTaskId = task.id
+                                suppressTapUntil =
+                                    Date().addingTimeInterval(2)
                                 dragBaseOffset = isRevealed ? -revealWidth : 0
                                 if revealedTaskId != task.id {
                                     revealedTaskId = nil
