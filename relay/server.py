@@ -227,6 +227,13 @@ class Store:
                 "CREATE INDEX IF NOT EXISTS idx_messages_topic "
                 "ON messages(topic_id, id)")
             # 附件清理标记：旧库补 deleted 列（文件已手动清理、消息保留）
+            # 自动取名标记：新建话题用默认名时为 1，首条消息自动取名后清 0；
+            # 手动改名也清 0，永不覆盖手动名。旧话题默认 0 不自动改。
+            tcols = [r[1] for r in self.db.execute("PRAGMA table_info(topics)")]
+            if "auto_name_pending" not in tcols:
+                self.db.execute(
+                    "ALTER TABLE topics ADD COLUMN auto_name_pending "
+                    "INTEGER NOT NULL DEFAULT 0")
             acols = [r[1] for r in self.db.execute("PRAGMA table_info(attachments)")]
             if "deleted" not in acols:
                 self.db.execute(
@@ -686,6 +693,58 @@ def topic_exists(topic_id):
     """调用方须持锁。"""
     return STORE.db.execute(
         "SELECT 1 FROM topics WHERE id=?", (topic_id,)).fetchone() is not None
+
+
+DEFAULT_TOPIC_NAME = "新话题"
+
+
+def auto_topic_title(mtype, text):
+    """首条消息生成简短话题名：取首行提炼截断；纯附件用占位名。"""
+    cleaned = " ".join((text or "").split())
+    cleaned = "".join(ch for ch in cleaned if ord(ch) >= 32 and ord(ch) != 127)
+    cleaned = cleaned.strip(" \t，。！？、；：,.!?;:-—_~")
+    if not cleaned:
+        return "［图片］" if mtype == "image" else "［文件］" if mtype == "file" else DEFAULT_TOPIC_NAME
+    # 长句在标点处收尾，读起来像标题；再截 16 字
+    for sep in ("。", "！", "？", "；", "，", ",", ".", "!", "?"):
+        idx = cleaned.find(sep)
+        if 4 <= idx <= 20:
+            cleaned = cleaned[:idx]
+            break
+    return cleaned[:16].strip() or DEFAULT_TOPIC_NAME
+
+
+def maybe_auto_name_topic(topic_id, mtype, text, now):
+    """首条用户消息后自动取名，只改一次。调用方须持锁、消息已 commit；
+    失败静默（不拖住发送链路），保留默认名。"""
+    if topic_id == DEFAULT_TOPIC_ID:
+        return
+    try:
+        row = STORE.db.execute(
+            "SELECT auto_name_pending FROM topics WHERE id=?",
+            (topic_id,)).fetchone()
+        if row is None or not row["auto_name_pending"]:
+            return
+        count = STORE.db.execute(
+            "SELECT COUNT(*) AS c FROM messages "
+            "WHERE topic_id=? AND role='user'", (topic_id,)).fetchone()["c"]
+        if count != 1:
+            # 不是首条（或已被处理）：清标记，之后不再自动改
+            STORE.db.execute(
+                "UPDATE topics SET auto_name_pending=0 WHERE id=?",
+                (topic_id,))
+            STORE.db.commit()
+            return
+        title = auto_topic_title(mtype, text)
+        STORE.db.execute(
+            "UPDATE topics SET name=?, auto_name_pending=0, updated_at=? "
+            "WHERE id=? AND auto_name_pending=1", (title, now, topic_id))
+        STORE.db.commit()
+    except Exception:
+        try:
+            STORE.db.rollback()
+        except Exception:
+            pass
 
 
 def touch_topic(topic_id, now):
@@ -1266,6 +1325,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = STORE.db.execute(
                     "SELECT * FROM messages WHERE id=?", (msg_id,)).fetchone()
                 result = {"message": msg_dict_one(row)}
+                maybe_auto_name_topic(topic_id, mtype, text, now)
                 STORE.bump_version()
         if dup is not None:
             self.send_json(200, dup, note=f"id={dup['message']['id']} dup")
@@ -1334,7 +1394,13 @@ class Handler(BaseHTTPRequestHandler):
     def h_create_topic(self):
         device = self.require_device()
         body = self.read_body()
-        name = clean_topic_name(body)
+        raw_name = body.get("name")
+        if raw_name is None or (isinstance(raw_name, str)
+                                and not raw_name.strip()):
+            name = DEFAULT_TOPIC_NAME
+        else:
+            name = clean_topic_name(body)
+        auto_pending = 1 if name == DEFAULT_TOPIC_NAME else 0
         now = time.time()
         with STORE.lock:
             count = STORE.db.execute(
@@ -1342,8 +1408,8 @@ class Handler(BaseHTTPRequestHandler):
             if count >= TOPIC_MAX:
                 raise bad(f"话题数已达上限 {TOPIC_MAX}，请先删除不用的话题")
             cur = STORE.db.execute(
-                "INSERT INTO topics(name,created_at,updated_at) VALUES(?,?,?)",
-                (name, now, now))
+                "INSERT INTO topics(name,created_at,updated_at,auto_name_pending) "
+                "VALUES(?,?,?,?)", (name, now, now, auto_pending))
             topic_id = cur.lastrowid
             STORE.db.commit()
             topic = fetch_topic(device["id"], topic_id)
@@ -1359,8 +1425,8 @@ class Handler(BaseHTTPRequestHandler):
             if not topic_exists(topic_id):
                 raise ApiError(404, "not_found", "话题不存在")
             STORE.db.execute(
-                "UPDATE topics SET name=?, updated_at=? WHERE id=?",
-                (name, now, topic_id))
+                "UPDATE topics SET name=?, auto_name_pending=0, updated_at=? "
+                "WHERE id=?", (name, now, topic_id))
             STORE.db.commit()
             topic = fetch_topic(device["id"], topic_id)
             STORE.bump_version()

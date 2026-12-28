@@ -73,14 +73,17 @@ struct RelayClient {
         return try await request(path: "/messages", method: "GET", token: token, query: query)
     }
 
+    /// topicId 为 nil 时轮询全部话题（后台提醒靠它，别的的话题来消息也弹通知）。
     func poll(
-        token: String, topicId: Int = 1, afterId: Int, timeout: Int = 25
+        token: String, topicId: Int? = nil, afterId: Int, timeout: Int = 25
     ) async throws -> MessageListResponse {
-        let query = [
-            URLQueryItem(name: "topic_id", value: String(topicId)),
+        var query = [
             URLQueryItem(name: "after_id", value: String(afterId)),
             URLQueryItem(name: "timeout", value: String(timeout))
         ]
+        if let topicId = topicId {
+            query.append(URLQueryItem(name: "topic_id", value: String(topicId)))
+        }
         // 请求超时要比长轮询等待时间长，留 10 秒余量。
         return try await request(
             path: "/poll", method: "GET", token: token, query: query,

@@ -58,6 +58,7 @@ struct SettingsView: View {
                 .environmentObject(state)
         }
         .onAppear {
+            state.refreshNotificationStatus()
             relayDraft = state.relayBaseURL
         }
         .alert(isPresented: $showUnbindConfirm) {
@@ -120,6 +121,23 @@ struct SettingsView: View {
             Text("打开后 App 切到后台也保持连接，Muse 发来新消息会弹通知，点通知回到 App。会费一点电，不用时可以关掉。")
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+            Text("通知权限：\(state.notificationAuthText) · \(state.keepAliveText)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+            if state.notificationAuthText.hasPrefix("未允许") {
+                Button("去系统设置开启通知") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.brandPink)
+            }
+            Text("说明：这是本地通知不是真推送，靠后台保活连接；系统省电或长时间不用时保活可能被停，那时打开 App 才能看到新消息。")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.45))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(18)

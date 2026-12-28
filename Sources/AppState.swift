@@ -42,6 +42,8 @@ final class AppState: ObservableObject {
     @Published var notice: String?
     /// 后台提醒开关（静音保活 + 本地通知），默认关，持久化，冷启动恢复。
     @Published private(set) var backgroundReminderEnabled: Bool
+    @Published private(set) var notificationAuthText: String = "未知"
+    @Published private(set) var keepAliveText: String = "保活未运行"
 
     private var deviceToken: String?
     /// 按话题隔离的消息桶（服务端消息 + 本地乐观消息），互不串话。
@@ -124,6 +126,7 @@ final class AppState: ObservableObject {
         }
         guard isPaired else { return }
         log("app_launch", "后台提醒=\(backgroundReminderEnabled ? "开" : "关")")
+        refreshNotificationStatus()
         if backgroundReminderEnabled {
             BackgroundReminder.shared.startKeepAlive()
         }
@@ -131,7 +134,25 @@ final class AppState: ObservableObject {
         checkShareInbox()
     }
 
+    func refreshNotificationStatus() {
+        BackgroundReminder.shared.notificationAuthorizationStatus { [weak self] status in
+            guard let self = self else { return }
+            switch status {
+            case .authorized, .provisional, .ephemeral:
+                self.notificationAuthText = "已允许"
+            case .denied:
+                self.notificationAuthText = "未允许（去系统设置开启）"
+            case .notDetermined:
+                self.notificationAuthText = "还没询问"
+            @unknown default:
+                self.notificationAuthText = "未知"
+            }
+            self.keepAliveText = BackgroundReminder.shared.keepAliveStatusText
+        }
+    }
+
     func handleForeground() {
+        refreshNotificationStatus()
         guard isPaired else {
             shareInboxPendingCount = ShareInboxStore.pendingCount()
             return
@@ -303,24 +324,40 @@ final class AppState: ObservableObject {
     }
 
     private func pollLoop(generation: Int) async {
-        // 长轮询只跟当前话题；切换话题会取消本轮并按新话题重启。
-        let topicId = currentTopicId
+        // 长轮询全部话题：后台时别的的话题来 Muse 消息也要弹通知
+        // （旧版只跟当前话题，是「有时候不弹窗」的主因之一）。
         var backoffSeconds: UInt64 = 2
+        var afterId = max(
+            UserDefaults.standard.integer(forKey: "lastPollMessageIdV1"),
+            buckets.values.flatMap { $0 }.map { $0.id }.filter { $0 > 0 }.max() ?? 0)
         while !Task.isCancelled {
             guard let token = deviceToken, generation == pollGeneration else { break }
+            // 保活看门狗：静音循环被系统停掉就重启。
+            if backgroundReminderEnabled {
+                BackgroundReminder.shared.resumeKeepAliveIfNeeded(enabled: true)
+                keepAliveText = BackgroundReminder.shared.keepAliveStatusText
+            }
             do {
                 let result = try await client.poll(
-                    token: token, topicId: topicId,
-                    afterId: latestServerId(topicId: topicId), timeout: 25)
+                    token: token, afterId: afterId, timeout: 25)
                 if Task.isCancelled || generation != pollGeneration { break }
                 if !result.messages.isEmpty {
-                    merge(result.messages, topicId: topicId, notifyNewAssistant: true)
+                    let grouped = Dictionary(grouping: result.messages) {
+                        $0.topicId > 0 ? $0.topicId : currentTopicId
+                    }
+                    for (tid, msgs) in grouped {
+                        merge(msgs, topicId: tid, notifyNewAssistant: true)
+                    }
+                    if let maxId = result.messages.map({ $0.id }).max(),
+                       maxId > afterId {
+                        afterId = maxId
+                        UserDefaults.standard.set(
+                            afterId, forKey: "lastPollMessageIdV1")
+                    }
                 }
                 connectionState = .connected
                 backoffSeconds = 2
-                await syncRecentStatuses(topicId: topicId)
-                // 话题干活状态/任务看板跟长轮询一起刷新（progress 到达
-                // 会唤醒 poll，这里顺带把状态条和看板更新到最新）。
+                await syncRecentStatuses(topicId: currentTopicId)
                 await refreshWorkState()
             } catch let error as RelayError where error.isUnauthorized {
                 handleUnauthorized()
@@ -767,11 +804,8 @@ final class AppState: ObservableObject {
     func createTopic(name: String) async -> RelayTopic? {
         guard let token = deviceToken else { return nil }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            notice = "话题名不能为空。"
-            return nil
-        }
         do {
+            // 空名 = 默认「新话题」，首条消息后中继自动取名。
             let topic = try await client.createTopic(token: token, name: trimmed)
             if let index = topics.firstIndex(where: { $0.id == topic.id }) {
                 topics[index] = topic
@@ -1099,7 +1133,7 @@ final class AppState: ObservableObject {
             } else {
                 summary = "有新消息"
             }
-            BackgroundReminder.shared.notify(messageId: message.id, summary: summary)
+            BackgroundReminder.shared.notify(messageId: message.id, summary: summary, topicName: topicName(for: topicId))
         }
     }
 

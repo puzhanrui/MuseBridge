@@ -149,6 +149,18 @@ struct TopicsView: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                renameDraft = topic.displayName
+                renamingTopic = topic
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.brandPink)
+                    .frame(width: 36, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .accessibilityLabel("改名话题 \(topic.displayName)")
             Menu {
                 Button {
                     renameDraft = topic.displayName
@@ -221,7 +233,7 @@ struct TopicsView: View {
                 Text("新建话题")
                     .font(.headline)
                     .foregroundColor(.white)
-                TextField("话题名，如 CatFlix、闲聊", text: $newTopicName)
+                TextField("话题名可不填，发第一条消息后自动取名", text: $newTopicName)
                     .font(.body)
                     .foregroundColor(.white)
                     .padding(12)
@@ -236,9 +248,7 @@ struct TopicsView: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
                     .background(Capsule().fill(Theme.brandGradient))
-                    .disabled(isCreating
-                        || newTopicName.trimmingCharacters(
-                            in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isCreating)
                     Button("取消") {
                         showNewTopic = false
                         newTopicName = ""
@@ -260,7 +270,7 @@ struct TopicsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PlainButtonStyle())
-                Text("不同话题的消息分开存、分开聊，搜索能跨话题找。")
+                Text("不同话题的消息分开存、分开聊，搜索能跨话题找。不填名字会先叫「新话题」，发第一条消息后自动取名；之后点话题右侧铅笔随时改名。")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)

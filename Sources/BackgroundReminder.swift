@@ -41,9 +41,9 @@ final class BackgroundReminder: NSObject {
     }
 
     /// 后台收到 Muse 新消息时弹本地通知；点通知系统自动把 App 带到前台。
-    func notify(messageId: Int, summary: String) {
+    func notify(messageId: Int, summary: String, topicName: String = "") {
         let content = UNMutableNotificationContent()
-        content.title = "Muse"
+        content.title = topicName.isEmpty ? "Muse" : "Muse · \(topicName)"
         content.body = summary
         content.sound = .default
         let request = UNNotificationRequest(
@@ -68,9 +68,21 @@ final class BackgroundReminder: NSObject {
     }
 
     /// 语音录音结束/音频被打断后，若保活还开着就恢复静音循环。
+    /// 也作看门狗：静音循环被系统停掉（isPlaying=false）时重启，
+    /// 避免开关开着但保活实际已死、新消息不弹窗。
     func resumeKeepAliveIfNeeded(enabled: Bool) {
-        guard enabled, !isKeepAliveRunning else { return }
+        guard enabled else { return }
+        if isKeepAliveRunning, player?.isPlaying == true { return }
+        if isKeepAliveRunning {
+            onEvent?("keepalive_watchdog_restart")
+        }
         startKeepAlive()
+    }
+
+    var keepAliveStatusText: String {
+        if isKeepAliveRunning, player?.isPlaying == true { return "保活运行中" }
+        if isKeepAliveRunning { return "保活已停，正在恢复" }
+        return "保活未运行"
     }
 
     @objc private func audioInterrupted(_ notification: Notification) {
