@@ -274,6 +274,8 @@ struct RelayClient {
         }
 
         var urlRequest = URLRequest(url: url)
+        // 看板/话题/用量要最新数据，禁止走 URL 缓存（v1.0.27 修刷新像没用）。
+        urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
         urlRequest.httpMethod = method
         urlRequest.timeoutInterval = timeoutInterval
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")

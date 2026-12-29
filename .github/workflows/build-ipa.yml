@@ -91,7 +91,9 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="本版更新（v1.0.26）：加上用量显示，两处都有——设置页顶部详情卡（本周已用百分比进度条、每周重置时间、不过期额度还剩多少、更新时间）；聊天页顶上任务卡合并一行用量（干活中显示在任务状态下面，空闲时只留一条小用量条）。数字是 Muse 查到的真实用量，打开 App 或发消息后自动刷新，不用手动填。含 v1.0.25 修看板左滑删除弹回、v1.0.22 清理已完成/自动取名/修不弹窗、v1.0.21 任务看板+实时状态。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
+          NOTES="本版更新（v1.0.27）：修任务看板两个问题——左上角刷新按钮点了有转圈和已刷新时间反馈、点按区域加大、数据不走缓存；旧任务卡不再挂着（交付回复后自动关卡、自动过期的卡再超1小时自动完成、同一活重复建卡自动去重，真等你确认的卡不会误关）。含 v1.0.26 用量显示、v1.0.25 修看板左滑删除弹回、v1.0.22 清理已完成/自动取名/修不弹窗、v1.0.21 任务看板+实时状态。
+
+TrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
           ls -lh "build/MuseBridge-v$VERSION.ipa"
           if gh release view "$TAG"; then
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber

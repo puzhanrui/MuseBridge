@@ -187,6 +187,10 @@ struct TaskBoardView: View {
     // 短时间内忽略这张卡的点按，真正的点按（无拖动）不受影响。
     @State private var suppressTapTaskId: Int?
     @State private var suppressTapUntil: Date = .distantPast
+    // v1.0.27 修刷新按钮点了像没用：以前点了确实拉数据，但无任何反馈，
+    // 数据没变时看着像没点上。现在转圈+禁用+显示刷新时间，点按区域加大。
+    @State private var isRefreshing = false
+    @State private var lastRefreshedAt: Date?
 
     var body: some View {
         NavigationView {
@@ -207,7 +211,7 @@ struct TaskBoardView: View {
                                 cleanupButton
                             }
                         }
-                        Text("我干长活时会自动上看板，进度实时更新；点任务卡跳到对应话题，往左滑可以删除单张卡。")
+                        Text(footerText)
                             .font(.caption)
                             .foregroundColor(.white.opacity(0.5))
                             .fixedSize(horizontal: false, vertical: true)
@@ -222,11 +226,23 @@ struct TaskBoardView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button {
-                        Task { await state.refreshWorkState() }
+                        runManualRefresh()
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .foregroundColor(.brandPink)
+                        if isRefreshing {
+                            ProgressView()
+                                .progressViewStyle(
+                                    CircularProgressViewStyle(tint: .brandPink))
+                                .frame(width: 44, height: 44)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundColor(.brandPink)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
                     }
+                    .disabled(isRefreshing)
+                    .accessibilityLabel(isRefreshing ? "正在刷新任务" : "刷新任务")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") {
@@ -266,6 +282,31 @@ struct TaskBoardView: View {
                 await state.refreshWorkState()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
+        }
+    }
+
+    private var footerText: String {
+        var text = "我干长活时会自动上看板，进度实时更新；点任务卡跳到对应话题，往左滑可以删除单张卡。"
+        if isRefreshing {
+            text += " 正在刷新…"
+        } else if let at = lastRefreshedAt {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "HH:mm:ss"
+            text += " 已刷新 \(formatter.string(from: at))。"
+        }
+        return text
+    }
+
+    private func runManualRefresh() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        state.log("task_board_refresh_tap", "doing=\(state.doingTaskCount)")
+        Task {
+            await state.refreshWorkState()
+            lastRefreshedAt = Date()
+            isRefreshing = false
+            state.log("task_board_refresh_done",
+                      "tasks=\(state.tasks.count) doing=\(state.doingTaskCount)")
         }
     }
 

@@ -80,9 +80,11 @@ TASK_DETAIL_LIMIT = 200   # 任务详情清洗后截断
 TASK_STATUSES = ("doing", "waiting", "done")  # 进行中/等你确认/已完成
 TASK_STALE_SECONDS = 3600  # doing 任务超 1 小时没更新自动转 waiting（dong 2026-12-28 定）
 TASK_STALE_NOTE = "（超过1小时未更新，已自动转为等你确认，请核对）"
+TASK_AUTO_DONE_NOTE = "（已回复交付，自动完成）"
+TASK_STALE_DONE_NOTE = "（等确认超过1小时仍无更新，已自动完成）"
 TASK_DONE_SHOW_SECONDS = 24 * 3600  # done 任务 24 小时内话题状态显示「干完了」
 CLEANUP_MIN_DAYS = 7      # 手动清理 days 下限（防误删近期附件）
-GLOBAL_RATE = (120, 60)   # 单 IP 120/分钟
+GLOBAL_RATE = (int(os.environ.get("MUSE_RELAY_GLOBAL_RATE", "120")), 60)  # 单 IP 120/分钟（自测可放宽）
 PAIR_RATE = (10, 3600)    # /pair/start 单 IP 10/小时
 
 
@@ -568,9 +570,47 @@ def expire_stale_tasks(now=None):
         STORE.db.execute(
             "UPDATE tasks SET status='waiting', detail=?, updated_at=? "
             "WHERE id=? AND status='doing'", (detail, now, row["id"]))
-    if rows:
+    # 第二阶段：已被自动转 waiting 的卡再过 1 小时仍无更新，
+    # 说明多半已交付只是没人关卡，自动 done 防挂旧卡（dong 2026-12-29）。
+    # 人工设的 waiting（无过期注明）永不自动关，真等确认不误关。
+    stale_waiting = STORE.db.execute(
+        "SELECT id, detail FROM tasks WHERE status='waiting' "
+        "AND updated_at<? AND instr(detail,?)>0",
+        (now - TASK_STALE_SECONDS, TASK_STALE_NOTE)).fetchall()
+    for row in stale_waiting:
+        detail = row["detail"] or ""
+        if TASK_STALE_DONE_NOTE not in detail:
+            detail = (detail[:TASK_DETAIL_LIMIT - len(TASK_STALE_DONE_NOTE)]
+                      + TASK_STALE_DONE_NOTE)
+        STORE.db.execute(
+            "UPDATE tasks SET status='done', detail=?, updated_at=? "
+            "WHERE id=? AND status='waiting'", (detail, now, row["id"]))
+    if rows or stale_waiting:
         STORE.db.commit()
         STORE.bump_version()
+    return len(rows) + len(stale_waiting)
+
+
+def close_tasks_on_reply(topic_id, now):
+    """正式回复发出后自动关该话题任务卡（dong 2026-12-29 治本）。
+
+    口径（防误关真等确认）：doing 全关；waiting 只关带自动过期注明的
+    （多半已交付没人关）；人工设的 waiting（回复是提问等 dong 确认的
+    场景，worker 应先把卡设 waiting 再回复）保留。progress 不调用。
+    调用方须持锁且在同一事务内，不单独 commit。返回关了几张。
+    """
+    rows = STORE.db.execute(
+        "SELECT id, detail FROM tasks WHERE topic_id=? AND "
+        "(status='doing' OR (status='waiting' AND instr(detail,?)>0))",
+        (topic_id, TASK_STALE_NOTE)).fetchall()
+    for row in rows:
+        detail = row["detail"] or ""
+        if TASK_AUTO_DONE_NOTE not in detail:
+            detail = (detail[:TASK_DETAIL_LIMIT - len(TASK_AUTO_DONE_NOTE)]
+                      + TASK_AUTO_DONE_NOTE)
+        STORE.db.execute(
+            "UPDATE tasks SET status='done', detail=?, updated_at=? "
+            "WHERE id=?", (detail, now, row["id"]))
     return len(rows)
 
 
@@ -1572,11 +1612,24 @@ class Handler(BaseHTTPRequestHandler):
         with STORE.lock:
             if not topic_exists(topic_id):
                 raise bad("topic_id 指向的话题不存在")
-            cur = STORE.db.execute(
-                "INSERT INTO tasks(topic_id,title,detail,status,"
-                "created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                (topic_id, title, detail, status, now, now))
-            task_id = cur.lastrowid
+            # 同话题同标题未完成卡去重：更新旧卡不新建（dong 2026-12-29，
+            # 防同一活建两张卡、关一张挂一张）。
+            existing = STORE.db.execute(
+                "SELECT id FROM tasks WHERE topic_id=? AND title=? "
+                "AND status IN ('doing','waiting') "
+                "ORDER BY updated_at DESC LIMIT 1",
+                (topic_id, title)).fetchone()
+            if existing is not None:
+                task_id = existing["id"]
+                STORE.db.execute(
+                    "UPDATE tasks SET detail=?, status=?, updated_at=? "
+                    "WHERE id=?", (detail, status, now, task_id))
+            else:
+                cur = STORE.db.execute(
+                    "INSERT INTO tasks(topic_id,title,detail,status,"
+                    "created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (topic_id, title, detail, status, now, now))
+                task_id = cur.lastrowid
             STORE.db.commit()
             row = STORE.db.execute(
                 "SELECT tasks.*, topics.name AS topic_name FROM tasks "
@@ -1997,6 +2050,10 @@ class Handler(BaseHTTPRequestHandler):
                         "AND status='doing' ORDER BY updated_at DESC LIMIT 1)",
                         (_short_detail(text, TASK_DETAIL_LIMIT), now, topic_id),
                     )
+                if kind == "reply":
+                    # 正式回复=这轮交付/答复完成，自动关该话题任务卡，
+                    # 防 worker 忘了手动关、旧卡挂看板。progress 不关。
+                    close_tasks_on_reply(topic_id, now)
                 STORE.db.commit()
             except Exception:
                 STORE.db.rollback()
