@@ -1481,6 +1481,13 @@ struct SelectableLinkText: View {
             // 给 UITextView，只写进富文本会被它忽略（v1.0.18
             // 真机上链接被 tintColor 染成品牌粉、粉上加粉看不见）。
             linkColor: isUser ? .white : .systemCyan,
+            // 选中色（tintColor 决定选中底色与拖动圆点）：用户气泡是
+            // 粉橙渐变，用品牌粉会粉上加粉、圆点和底色全看不见
+            // （2026-12-30 真机反馈），改深靛蓝与气泡拉开反差，
+            // 白字在深色选中底上仍清楚；助手深色气泡保持品牌粉。
+            selectionColor: isUser
+                ? UIColor(red: 0.16, green: 0.12, blue: 0.55, alpha: 1)
+                : UIColor(Color.brandPink),
             onCopy: onCopy)
             .frame(width: size.width, height: size.height)
     }
@@ -1590,6 +1597,8 @@ struct SelectableTextView: UIViewRepresentable {
     /// 链接颜色：UITextView 渲染链接只认 linkTextAttributes，
     /// 富文本里的 foregroundColor 对链接范围无效。
     var linkColor: UIColor = .systemCyan
+    /// 选中底色与拖动圆点颜色（走 tintColor）。
+    var selectionColor: UIColor = UIColor(Color.brandPink)
     var onCopy: ((Int) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -1618,7 +1627,7 @@ struct SelectableTextView: UIViewRepresentable {
         textView.textContainer.size = CGSize(
             width: measuredSize.width, height: .greatestFiniteMagnitude)
         textView.clipsToBounds = true
-        textView.tintColor = UIColor(Color.brandPink)
+        textView.tintColor = selectionColor
         textView.linkTextAttributes = [
             .foregroundColor: linkColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
@@ -1632,6 +1641,7 @@ struct SelectableTextView: UIViewRepresentable {
 
     func updateUIView(_ textView: CopyLoggingTextView, context: Context) {
         textView.onCopy = onCopy
+        textView.tintColor = selectionColor
         textView.linkTextAttributes = [
             .foregroundColor: linkColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
