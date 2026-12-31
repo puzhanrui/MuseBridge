@@ -91,7 +91,7 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="本版更新（v1.0.28）：修自己发的消息长按选择看不见光标——粉橙渐变气泡上的选中底色和拖动圆点改成深靛蓝，与气泡底色拉开反差，选中哪段、圆点在哪一眼能看清；助手深色气泡选中色不变。含 v1.0.27 看板刷新反馈与旧卡自动清理、v1.0.26 用量显示、v1.0.25 修看板左滑删除弹回。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
+          NOTES="本版更新（v1.0.29）：修发送前添加的图片点不开大图——输入区上方的待发图片缩略图现在点一下就能全屏放大查看（可双指缩放、双击放大/还原），发送前就能看清选的是哪张，不用等发出去。含 v1.0.28 修自己气泡长按选择看不见光标、v1.0.27 看板刷新反馈与旧卡自动清理、v1.0.26 用量显示。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
           ls -lh "build/MuseBridge-v$VERSION.ipa"
           if gh release view "$TAG"; then
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber

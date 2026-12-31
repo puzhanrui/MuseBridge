@@ -762,12 +762,20 @@ struct ChatView: View {
         VStack(spacing: 4) {
             ZStack(alignment: .topTrailing) {
                 if pending.isImage, let image = UIImage(data: pending.data) {
+                    // 发送前点缩略图也能放大查看（和已发送图片同一个全屏预览，
+                    // 可双指缩放/双击放大），不用等发出去才能看清选的是哪张。
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
                         .frame(width: 64, height: 64)
                         .clipped()
                         .cornerRadius(12)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            inputFocused = false
+                            activeSheet = .imagePreview(
+                                image: image, filename: pending.filename)
+                        }
                 } else {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12, style: .circular)
