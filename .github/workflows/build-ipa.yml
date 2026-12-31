@@ -91,7 +91,7 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="本版更新（v1.0.29）：修发送前添加的图片点不开大图——输入区上方的待发图片缩略图现在点一下就能全屏放大查看（可双指缩放、双击放大/还原），发送前就能看清选的是哪张，不用等发出去。含 v1.0.28 修自己气泡长按选择看不见光标、v1.0.27 看板刷新反馈与旧卡自动清理、v1.0.26 用量显示。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
+          NOTES="本版更新（v1.0.30）：链接长按能复制了——长按消息里的链接，整段链接高亮，松手弹出菜单，点「复制链接」整条复制（长下载链接折行也不用再手动拖选），菜单里也能直接打开链接；点按链接仍是直接打开，长按普通文字仍是原来的选择复制。含 v1.0.29 待发图片点按放大、v1.0.28 修自己气泡长按选择看不见光标、v1.0.27 看板刷新反馈与旧卡自动清理。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
           ls -lh "build/MuseBridge-v$VERSION.ipa"
           if gh release view "$TAG"; then
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber

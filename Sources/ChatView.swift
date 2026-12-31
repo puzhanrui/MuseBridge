@@ -1678,18 +1678,175 @@ struct SelectableTextView: UIViewRepresentable {
             in characterRange: NSRange,
             interaction: UITextItemInteraction
         ) -> Bool {
-            UIApplication.shared.open(URL)
+            switch interaction {
+            case .invokeDefaultAction:
+                // 点按：直接打开。
+                UIApplication.shared.open(URL)
+            case .presentActions, .preview:
+                // 长按链接：弹复制/打开菜单。系统这条路和下面
+                // CopyLoggingTextView 自己的长按手势可能同时触发，
+                // 延迟一点再弹，手势那条先弹了就靠去重跳过这条。
+                guard let linkTextView = textView as? CopyLoggingTextView
+                else { break }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    linkTextView.presentLinkActions(for: URL)
+                }
+            @unknown default:
+                UIApplication.shared.open(URL)
+            }
             return false
         }
     }
 }
 
 /// 复制时回调选中长度，记远程日志验证长按复制真的进了剪贴板。
-final class CopyLoggingTextView: UITextView {
+///
+/// 长按链接（v1.0.30 dong 要求）：整段链接高亮，松手弹出
+/// 「复制链接 / 打开链接」菜单。以前长按链接只进文字选择，
+/// 长下载链接折行后很难整段选准复制。长按普通文字不拦，
+/// 仍是系统选择复制。
+final class CopyLoggingTextView: UITextView, UIGestureRecognizerDelegate {
     var onCopy: ((Int) -> Void)?
     /// SwiftUI 侧量好的宽高；固有尺寸只报这个，不报 UITextView
     /// 自己按不换行算的尺寸，否则会把气泡撑出屏外（v1.0.10）。
     var measuredSize: CGSize = .zero
+
+    /// 本次长按压住的链接；手指拖远了（想拖选文字）就作废。
+    private var pressedLink: (url: URL, range: NSRange)?
+    private var pressStart: CGPoint = .zero
+    /// 链接菜单上次弹出的时间+地址：系统 presentActions 和
+    /// 自己的长按手势可能同时触发，靠这个去重只弹一次。
+    private var lastLinkMenu: (url: URL, at: Date)?
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        installLinkLongPress()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        installLinkLongPress()
+    }
+
+    private func installLinkLongPress() {
+        let longPress = UILongPressGestureRecognizer(
+            target: self, action: #selector(handleLinkLongPress(_:)))
+        longPress.minimumPressDuration = 0.45
+        longPress.delegate = self
+        addGestureRecognizer(longPress)
+    }
+
+    /// 和系统文字选择手势同时识别：压的不是链接时什么都不做，
+    /// 系统选择照常；压的是链接时松手改弹链接菜单。
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+
+    @objc private func handleLinkLongPress(
+        _ gesture: UILongPressGestureRecognizer
+    ) {
+        let point = gesture.location(in: self)
+        switch gesture.state {
+        case .began:
+            pressStart = point
+            pressedLink = link(at: point)
+            if let pressedLink = pressedLink {
+                // 整段链接高亮，让 dong 看清长按的是哪条。
+                selectedRange = pressedLink.range
+            }
+        case .changed:
+            // 拖远了说明想拖选文字，不弹链接菜单。
+            if hypot(point.x - pressStart.x, point.y - pressStart.y) > 24 {
+                pressedLink = nil
+            }
+        case .ended:
+            guard let pressedLink = pressedLink else { return }
+            self.pressedLink = nil
+            // 系统选择菜单可能刚在松手时弹出，藏掉它，只留链接菜单。
+            UIMenuController.shared.hideMenu(from: self)
+            presentLinkActions(for: pressedLink.url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                UIMenuController.shared.hideMenu(from: self)
+            }
+        case .cancelled, .failed:
+            pressedLink = nil
+        default:
+            break
+        }
+    }
+
+    /// 触点下是不是链接：按字形位置找字符，再看 .link 属性。
+    private func link(at point: CGPoint) -> (url: URL, range: NSRange)? {
+        guard let text = attributedText, text.length > 0 else { return nil }
+        let location = CGPoint(
+            x: point.x - textContainerInset.left,
+            y: point.y - textContainerInset.top)
+        let glyphIndex = layoutManager.glyphIndex(
+            for: location, in: textContainer)
+        let glyphRect = layoutManager.boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1),
+            in: textContainer)
+        // glyphIndex 对空白处会就近吸附，放宽一点容差后
+        // 仍须落在字形附近才算压中，避免点空白也弹菜单。
+        guard glyphRect.insetBy(dx: -6, dy: -6).contains(location)
+        else { return nil }
+        let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex < text.length else { return nil }
+        var range = NSRange(location: 0, length: 0)
+        let value = text.attribute(
+            .link, at: charIndex, effectiveRange: &range)
+        if let url = value as? URL {
+            return (url, range)
+        }
+        if let string = value as? String, let url = URL(string: string) {
+            return (url, range)
+        }
+        return nil
+    }
+
+    /// 弹出链接菜单：复制链接 / 打开链接 / 取消。
+    func presentLinkActions(for url: URL) {
+        if let last = lastLinkMenu, last.url == url,
+           Date().timeIntervalSince(last.at) < 1.2 {
+            return
+        }
+        lastLinkMenu = (url, Date())
+        let sheet = UIAlertController(
+            title: url.absoluteString, message: nil,
+            preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(
+            title: "复制链接", style: .default
+        ) { [weak self] _ in
+            UIPasteboard.general.string = url.absoluteString
+            self?.selectedRange = NSRange(location: 0, length: 0)
+            // 复用长按复制的回调：记日志 + 顶部「已复制」提示。
+            self?.onCopy?(url.absoluteString.count)
+        })
+        sheet.addAction(UIAlertAction(
+            title: "打开链接", style: .default
+        ) { [weak self] _ in
+            self?.selectedRange = NSRange(location: 0, length: 0)
+            UIApplication.shared.open(url)
+        })
+        sheet.addAction(UIAlertAction(
+            title: "取消", style: .cancel
+        ) { [weak self] _ in
+            self?.selectedRange = NSRange(location: 0, length: 0)
+        })
+        // iPad 弹框定位（本 App 只跑 iPhone，留着防崩）。
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = self
+            popover.sourceRect = bounds
+        }
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        top?.present(sheet, animated: true)
+    }
 
     override var intrinsicContentSize: CGSize {
         measuredSize == .zero ? super.intrinsicContentSize : measuredSize
