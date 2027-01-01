@@ -91,9 +91,7 @@ jobs:
           test -n "$VERSION"
           TAG="v$VERSION"
           echo "Release TAG: $TAG"
-          NOTES="本版更新（v1.0.31）：收到的文件能保存到手机了——点开文件预览，顶栏有「保存到文件」，选位置就存进「文件」App，文件名和扩展名原样（.js 源文件存出来还是 .js）；长按文件卡也能直接保存；图片预览同样加了保存到文件。含 v1.0.30 链接长按复制、v1.0.29 待发图片点按放大、v1.0.27 看板刷新反馈与旧卡自动清理。
-
-TrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
+          NOTES="本版更新（v1.0.31）：收到的文件能保存到手机了——点开文件预览，顶栏有「保存到文件」，选位置就存进「文件」App，文件名和扩展名原样（.js 源文件存出来还是 .js）；长按文件卡也能直接保存；图片预览同样加了保存到文件。含 v1.0.30 链接长按复制、v1.0.29 待发图片点按放大、v1.0.27 看板刷新反馈与旧卡自动清理。\n\nTrollStore（巨魔）免签 IPA，最低 iOS 15.0，仅 iPhone 竖屏。覆盖安装保留配对和数据，下载 MuseBridge-v$VERSION.ipa 用巨魔打开安装。仓库不含任何令牌。"
           ls -lh "build/MuseBridge-v$VERSION.ipa"
           if gh release view "$TAG"; then
             gh release upload "$TAG" "build/MuseBridge-v$VERSION.ipa" --clobber
