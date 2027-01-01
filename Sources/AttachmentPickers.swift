@@ -232,16 +232,133 @@ struct DocumentPickerView: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - 图片全屏查看（可双指缩放、双击放大/还原、可分享）
+// MARK: - 附件导出保存（保存到「文件」App）
+
+/// 保存/分享前把附件拷成原文件名：缓存文件名带 id 前缀（如 <id>-youtube.js），
+/// 直接导出会把前缀带进「文件」，导入 CatFlix 时名字也变了，必须还原。
+enum AttachmentExport {
+    static func sanitizedFilename(_ raw: String) -> String {
+        var name = raw
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || name == "." || name == ".." {
+            name = "file"
+        }
+        return name
+    }
+
+    /// 拷一份到临时目录、文件名用附件原名（扩展名保真），返回导出 URL。
+    static func prepareCopy(from source: URL, filename: String) -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attachment-export", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent(sanitizedFilename(filename))
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.copyItem(at: source, to: dest)
+            return dest
+        } catch {
+            return nil
+        }
+    }
+
+    /// 只有 UIImage、没有原文件时（发送前预览）把图片数据写成文件再导出；
+    /// 扩展名跟实际数据走（png 用 png，其余 jpeg），不拿 .heic 名装 jpeg 数据。
+    static func prepareImageCopy(image: UIImage, filename: String) -> URL? {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        let data: Data?
+        let outExt: String
+        if ext == "png" {
+            data = image.pngData()
+            outExt = "png"
+        } else {
+            data = image.jpegData(compressionQuality: 0.95)
+            outExt = "jpg"
+        }
+        guard let data = data, !data.isEmpty else { return nil }
+        let base = (sanitizedFilename(filename) as NSString)
+            .deletingPathExtension
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attachment-export", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent(
+            "\(base.isEmpty ? "图片" : base).\(outExt)")
+        do {
+            try data.write(to: dest, options: .atomic)
+            return dest
+        } catch {
+            return nil
+        }
+    }
+}
+
+/// 系统「保存到文件」面板（UIDocumentPicker 导出模式，iOS 14+）：
+/// 用户选「文件」App 里的位置，系统把文件拷过去，文件名/扩展名原样。
+struct DocumentExporterView: UIViewControllerRepresentable {
+    let url: URL
+    var onDone: () -> Void
+    var onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(
+        _ uiViewController: UIDocumentPickerViewController, context: Context
+    ) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var parent: DocumentExporterView
+
+        init(parent: DocumentExporterView) {
+            self.parent = parent
+        }
+
+        func documentPicker(
+            _ controller: UIDocumentPickerViewController,
+            didPickDocumentsAt urls: [URL]
+        ) {
+            controller.dismiss(animated: true)
+            parent.onDone()
+        }
+
+        func documentPickerWasCancelled(
+            _ controller: UIDocumentPickerViewController
+        ) {
+            controller.dismiss(animated: true)
+            parent.onCancel()
+        }
+    }
+}
+
+// MARK: - 图片全屏查看（可双指缩放、双击放大/还原、可保存到文件/分享）
 
 struct ImagePreviewView: View {
+    @EnvironmentObject private var state: AppState
     let image: UIImage
     let filename: String
+    /// 原文件本地 URL（收到的图片有，发送前预览为 nil 走图片数据导出）。
+    var fileURL: URL? = nil
     var onClose: () -> Void
 
     @State private var scale: CGFloat = 1
     @State private var gestureScale: CGFloat = 1
     @State private var showShare = false
+    @State private var exportURL: URL?
+    @State private var showExporter = false
 
     var body: some View {
         ZStack {
@@ -283,6 +400,16 @@ struct ImagePreviewView: View {
                         .truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button {
+                        saveToFiles()
+                    } label: {
+                        Text("保存到文件")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 40)
+                            .background(Capsule().fill(Color.white.opacity(0.15)))
+                    }
+                    Button {
                         showShare = true
                     } label: {
                         Image(systemName: "square.and.arrow.up")
@@ -298,18 +425,61 @@ struct ImagePreviewView: View {
             }
         }
         .sheet(isPresented: $showShare) {
-            ShareSheetView(items: [image])
+            // 有原文件就分享文件本身（保文件名），没有才分享图片。
+            if let fileURL = fileURL,
+               let copy = AttachmentExport.prepareCopy(
+                   from: fileURL, filename: filename) {
+                ShareSheetView(items: [copy])
+            } else {
+                ShareSheetView(items: [image])
+            }
         }
+        .sheet(isPresented: $showExporter) {
+            if let exportURL = exportURL {
+                DocumentExporterView(url: exportURL, onDone: {
+                    showExporter = false
+                    state.log("attachment_saved", "image")
+                    state.notice = "已保存到「文件」，去「文件」App 里看"
+                }, onCancel: {
+                    showExporter = false
+                })
+            }
+        }
+    }
+
+    private func saveToFiles() {
+        let copy: URL?
+        if let fileURL = fileURL {
+            copy = AttachmentExport.prepareCopy(
+                from: fileURL, filename: filename)
+        } else {
+            copy = AttachmentExport.prepareImageCopy(
+                image: image, filename: filename)
+        }
+        guard let copy = copy else {
+            state.notice = "保存失败，文件读不出来，请重试"
+            return
+        }
+        exportURL = copy
+        showExporter = true
     }
 }
 
-// MARK: - 文件预览（QuickLook，自带分享按钮）
+// MARK: - 文件预览（QuickLook + 保存到文件/分享）
 
+// QuickLook 嵌在自制 sheet 里时系统分享按钮不出现（顶栏是自制的），
+// 之前点开文件只能看、存不出去。顶栏明确加「保存到文件」和分享，
+// 导出前拷成原文件名，.js 等文本类附件原样存进「文件」App。
 struct QuickLookSheetView: View {
+    @EnvironmentObject private var state: AppState
     let url: URL
     /// 显示名用附件原文件名（缓存文件名带 id 前缀，不好看）。
     let filename: String
     var onClose: () -> Void
+
+    @State private var exportURL: URL?
+    @State private var showExporter = false
+    @State private var showShare = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -329,6 +499,25 @@ struct QuickLookSheetView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    saveToFiles()
+                } label: {
+                    Text("保存到文件")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 40)
+                        .background(Capsule().fill(Color.white.opacity(0.15)))
+                }
+                Button {
+                    showShare = true
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(Color.white.opacity(0.15)))
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -338,6 +527,33 @@ struct QuickLookSheetView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color.pageBase.ignoresSafeArea())
+        .sheet(isPresented: $showExporter) {
+            if let exportURL = exportURL {
+                DocumentExporterView(url: exportURL, onDone: {
+                    showExporter = false
+                    state.log("attachment_saved", "file")
+                    state.notice = "已保存到「文件」，去「文件」App 里看"
+                }, onCancel: {
+                    showExporter = false
+                })
+            }
+        }
+        .sheet(isPresented: $showShare) {
+            if let copy = AttachmentExport.prepareCopy(
+                from: url, filename: filename) {
+                ShareSheetView(items: [copy])
+            }
+        }
+    }
+
+    private func saveToFiles() {
+        guard let copy = AttachmentExport.prepareCopy(
+            from: url, filename: filename) else {
+            state.notice = "保存失败，文件读不出来，请重试"
+            return
+        }
+        exportURL = copy
+        showExporter = true
     }
 }
 

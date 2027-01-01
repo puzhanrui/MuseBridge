@@ -82,7 +82,7 @@ struct ChatView: View {
         case search
         case photoPicker
         case documentPicker
-        case imagePreview(image: UIImage, filename: String)
+        case imagePreview(image: UIImage, filename: String, fileURL: URL? = nil)
         case quickLook(url: URL, filename: String)
 
         var id: String {
@@ -93,7 +93,7 @@ struct ChatView: View {
             case .search: return "search"
             case .photoPicker: return "photoPicker"
             case .documentPicker: return "documentPicker"
-            case .imagePreview(_, let filename): return "imagePreview-\(filename)"
+            case .imagePreview(_, let filename, _): return "imagePreview-\(filename)"
             case .quickLook(let url, _): return "quickLook-\(url.path)"
             }
         }
@@ -277,14 +277,16 @@ struct ChatView: View {
                     state.notice = message
                 },
                 onCancel: { activeSheet = nil })
-        case .imagePreview(let image, let filename):
-            ImagePreviewView(image: image, filename: filename) {
+        case .imagePreview(let image, let filename, let fileURL):
+            ImagePreviewView(image: image, filename: filename, fileURL: fileURL) {
                 activeSheet = nil
             }
+            .environmentObject(state)
         case .quickLook(let url, let filename):
             QuickLookSheetView(url: url, filename: filename) {
                 activeSheet = nil
             }
+            .environmentObject(state)
         }
     }
 
@@ -460,8 +462,9 @@ struct ChatView: View {
                             // 进度气泡后面已有任何新消息（正式回复或新一轮），
                             // 说明这段处理已结束，不再转圈。
                             progressFinished: index < state.messages.count - 1,
-                            onPreviewImage: { image, filename in
-                                activeSheet = .imagePreview(image: image, filename: filename)
+                            onPreviewImage: { image, filename, fileURL in
+                                activeSheet = .imagePreview(
+                                    image: image, filename: filename, fileURL: fileURL)
                             },
                             onOpenFile: { url, filename in
                                 activeSheet = .quickLook(url: url, filename: filename)
@@ -864,7 +867,7 @@ struct MessageRow: View, Equatable {
     /// 搜索跳转定位时短暂高亮这一条。
     var isHighlighted: Bool = false
     var progressFinished: Bool = false
-    var onPreviewImage: (UIImage, String) -> Void
+    var onPreviewImage: (UIImage, String, URL?) -> Void
     var onOpenFile: (URL, String) -> Void
 
     /// 内容没变的行不重绘：滚动/定位时只有真正变化的行更新，
@@ -1170,7 +1173,7 @@ struct AttachmentImageView: View {
     @EnvironmentObject private var state: AppState
     let attachment: RelayAttachment
     let localPath: String?
-    var onPreview: (UIImage, String) -> Void
+    var onPreview: (UIImage, String, URL?) -> Void
 
     @State private var uiImage: UIImage?
     @State private var loadFailed = false
@@ -1187,7 +1190,20 @@ struct AttachmentImageView: View {
                     .clipped()
                     .cornerRadius(14)
                     .onTapGesture {
-                        onPreview(uiImage, attachment.filename)
+                        // 预览带上原文件 URL，预览页「保存到文件」存的是原图文件。
+                        if let localPath = localPath,
+                           FileManager.default.fileExists(atPath: localPath) {
+                            onPreview(uiImage, attachment.filename,
+                                      URL(fileURLWithPath: localPath))
+                        } else if attachment.isLocalPlaceholder {
+                            onPreview(uiImage, attachment.filename, nil)
+                        } else {
+                            Task {
+                                let url = try? await state.downloadAttachment(
+                                    for: attachment)
+                                onPreview(uiImage, attachment.filename, url)
+                            }
+                        }
                     }
             } else if loadFailed {
                 placeholder(
@@ -1278,6 +1294,8 @@ struct AttachmentFileView: View {
 
     @State private var isDownloading = false
     @State private var downloadFailed = false
+    @State private var exportURL: URL?
+    @State private var showExporter = false
 
     var body: some View {
         Button {
@@ -1305,7 +1323,7 @@ struct AttachmentFileView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(maxWidth: 200, alignment: .leading)
-                    Text(downloadFailed ? "下载失败，点按重试" : attachment.sizeText)
+                    Text(downloadFailed ? "下载失败，点按重试" : "\(attachment.sizeText) · 点按预览，长按保存")
                         .font(.caption)
                         .foregroundColor(downloadFailed ? .orange : .white.opacity(0.7))
                         .lineLimit(1)
@@ -1315,6 +1333,59 @@ struct AttachmentFileView: View {
         }
         .buttonStyle(PlainButtonStyle())
         .disabled(isDownloading)
+        // 长按文件卡也能直接保存到「文件」，不用先进预览。
+        .contextMenu {
+            Button {
+                saveToFiles()
+            } label: {
+                Label("保存到文件", systemImage: "square.and.arrow.down")
+            }
+        }
+        .sheet(isPresented: $showExporter) {
+            if let exportURL = exportURL {
+                DocumentExporterView(url: exportURL, onDone: {
+                    showExporter = false
+                    state.log("attachment_saved", "file-card")
+                    state.notice = "已保存到「文件」，去「文件」App 里看"
+                }, onCancel: {
+                    showExporter = false
+                })
+            }
+        }
+    }
+
+    private func saveToFiles() {
+        if let localPath = localPath,
+           FileManager.default.fileExists(atPath: localPath) {
+            presentExporter(source: URL(fileURLWithPath: localPath))
+            return
+        }
+        if attachment.isLocalPlaceholder {
+            downloadFailed = true
+            return
+        }
+        isDownloading = true
+        downloadFailed = false
+        Task {
+            do {
+                let url = try await state.downloadAttachment(for: attachment)
+                isDownloading = false
+                presentExporter(source: url)
+            } catch {
+                isDownloading = false
+                downloadFailed = true
+            }
+        }
+    }
+
+    private func presentExporter(source: URL) {
+        guard let copy = AttachmentExport.prepareCopy(
+            from: source, filename: attachment.filename) else {
+            state.notice = "保存失败，文件读不出来，请重试"
+            return
+        }
+        exportURL = copy
+        showExporter = true
     }
 
     private func open() {
